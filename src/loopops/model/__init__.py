@@ -1,22 +1,29 @@
 from loopops.model.blocks import (
-    CausalSelfAttention,
+    MultiHeadSelfAttention,
+    PatchVisionEncoder,
     RMSNorm,
     RotaryEmbedding,
     SwiGLUFFN,
     TransformerBlock,
     apply_rotary_emb,
 )
-from loopops.model.config import LoopedTransformerConfig
-from loopops.model.looped_transformer import LoopedOutput, LoopedTransformer
+from loopops.model.config import PolicyConfig
+from loopops.model.looped_transformer import (
+    LoopedPolicyTransformer,
+    PolicyOutput,
+    StaticBaselineTransformer,
+)
 
 __all__ = [
-    "LoopedTransformerConfig",
+    "PolicyConfig",
     "RMSNorm",
     "RotaryEmbedding",
     "apply_rotary_emb",
-    "CausalSelfAttention",
+    "PatchVisionEncoder",
+    "MultiHeadSelfAttention",
     "SwiGLUFFN",
     "TransformerBlock",
-    "LoopedOutput",
-    "LoopedTransformer",
+    "PolicyOutput",
+    "LoopedPolicyTransformer",
+    "StaticBaselineTransformer",
 ]

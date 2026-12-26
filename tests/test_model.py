@@ -1,9 +1,10 @@
-"""Unit tests for the LoopedTransformer building blocks and recurrent mechanics.
+"""Unit tests for the Vision-Action Looped Transformer & Static Baseline.
 
 Run one test at a time as you build each component:
     uv run pytest -k test_rmsnorm
     uv run pytest -k test_rotary
-    uv run pytest -k test_causal_attention
+    uv run pytest -k test_patch_vision
+    uv run pytest -k test_attention
     uv run pytest -k test_swiglu
     uv run pytest -k test_transformer_block
     uv run pytest tests/test_model.py
@@ -15,12 +16,14 @@ import pytest
 import torch
 
 from loopops.model import (
-    CausalSelfAttention,
-    LoopedOutput,
-    LoopedTransformer,
-    LoopedTransformerConfig,
+    LoopedPolicyTransformer,
+    MultiHeadSelfAttention,
+    PatchVisionEncoder,
+    PolicyConfig,
+    PolicyOutput,
     RMSNorm,
     RotaryEmbedding,
+    StaticBaselineTransformer,
     SwiGLUFFN,
     TransformerBlock,
     apply_rotary_emb,
@@ -28,8 +31,8 @@ from loopops.model import (
 
 
 @pytest.fixture
-def tiny_cfg() -> LoopedTransformerConfig:
-    return LoopedTransformerConfig.tiny()
+def tiny_cfg() -> PolicyConfig:
+    return PolicyConfig.tiny()
 
 
 def test_rmsnorm_shape_and_unit_rms() -> None:
@@ -40,7 +43,6 @@ def test_rmsnorm_shape_and_unit_rms() -> None:
 
     assert y.shape == x.shape
     assert y.dtype == x.dtype
-    # With weight=1, RMS along the last dimension should be ~1.0
     rms = y.pow(2).mean(dim=-1).sqrt()
     assert torch.allclose(rms, torch.ones_like(rms), atol=1e-4)
 
@@ -55,34 +57,48 @@ def test_rotary_embedding_shapes_and_norm_preservation() -> None:
 
     assert x_rot.shape == x.shape
     assert x_rot.dtype == x.dtype
-    # Rotation is orthogonal: vector norms must be preserved
     assert torch.allclose(x_rot.norm(dim=-1), x.norm(dim=-1), atol=1e-5)
-    # Position > 0 must actually rotate
     assert not torch.allclose(x_rot[:, :, 1:, :], x[:, :, 1:, :])
 
 
-def test_causal_attention_is_strictly_causal(tiny_cfg: LoopedTransformerConfig) -> None:
+def test_patch_vision_encoder_shape(tiny_cfg: PolicyConfig) -> None:
     torch.manual_seed(0)
-    attn = CausalSelfAttention(tiny_cfg).eval()
-    rope = RotaryEmbedding(tiny_cfg.head_dim, tiny_cfg.max_seq_len)
+    enc = PatchVisionEncoder(tiny_cfg)
+    images = torch.randn(2, tiny_cfg.in_channels, tiny_cfg.img_size, tiny_cfg.img_size)
+    tokens = enc(images)
+
+    assert tokens.shape == (2, tiny_cfg.num_patches, tiny_cfg.d_model)
+    assert torch.isfinite(tokens).all()
+
+
+def test_attention_bidirectional_and_causal() -> None:
+    torch.manual_seed(0)
+    # 1. Bidirectional (Vision-Action default): future tokens DO affect earlier tokens
+    bi_cfg = PolicyConfig.tiny()
+    bi_cfg.is_causal = False
+    bi_attn = MultiHeadSelfAttention(bi_cfg).eval()
+    rope = RotaryEmbedding(bi_cfg.head_dim, bi_cfg.seq_len)
     cos, sin = rope(seq_len=8)
 
-    x1 = torch.randn(2, 8, tiny_cfg.d_model)
+    x1 = torch.randn(2, 8, bi_cfg.d_model)
     x2 = x1.clone()
-    x2[:, 5:, :] = torch.randn_like(x2[:, 5:, :])  # mutate future tokens 5..7
+    x2[:, 5:, :] = torch.randn_like(x2[:, 5:, :])
 
     with torch.no_grad():
-        y1 = attn(x1, cos, sin)
-        y2 = attn(x2, cos, sin)
+        assert not torch.allclose(bi_attn(x1, cos, sin)[:, :5, :], bi_attn(x2, cos, sin)[:, :5, :])
 
-    assert y1.shape == x1.shape
-    # Tokens 0..4 must be completely unaffected by changes at tokens 5..7
+    # 2. Causal (Part 2 LLM mode): future tokens MUST NOT affect earlier tokens
+    causal_cfg = PolicyConfig.tiny()
+    causal_cfg.is_causal = True
+    causal_attn = MultiHeadSelfAttention(causal_cfg).eval()
+    with torch.no_grad():
+        y1 = causal_attn(x1, cos, sin)
+        y2 = causal_attn(x2, cos, sin)
     assert torch.allclose(y1[:, :5, :], y2[:, :5, :], atol=1e-5)
-    # Tokens 5..7 should differ
     assert not torch.allclose(y1[:, 5:, :], y2[:, 5:, :])
 
 
-def test_swiglu_shape_and_gradients(tiny_cfg: LoopedTransformerConfig) -> None:
+def test_swiglu_shape_and_gradients(tiny_cfg: PolicyConfig) -> None:
     torch.manual_seed(0)
     ffn = SwiGLUFFN(tiny_cfg)
     x = torch.randn(2, 8, tiny_cfg.d_model, requires_grad=True)
@@ -92,10 +108,10 @@ def test_swiglu_shape_and_gradients(tiny_cfg: LoopedTransformerConfig) -> None:
     assert x.grad is not None and torch.isfinite(x.grad).all()
 
 
-def test_transformer_block_residual_shape(tiny_cfg: LoopedTransformerConfig) -> None:
+def test_transformer_block_residual_shape(tiny_cfg: PolicyConfig) -> None:
     torch.manual_seed(0)
     block = TransformerBlock(tiny_cfg)
-    rope = RotaryEmbedding(tiny_cfg.head_dim, tiny_cfg.max_seq_len)
+    rope = RotaryEmbedding(tiny_cfg.head_dim, tiny_cfg.seq_len)
     cos, sin = rope(seq_len=10)
 
     x = torch.randn(2, 10, tiny_cfg.d_model)
@@ -104,54 +120,57 @@ def test_transformer_block_residual_shape(tiny_cfg: LoopedTransformerConfig) -> 
     assert torch.isfinite(y).all()
 
 
-def test_looped_transformer_forward_contract(tiny_cfg: LoopedTransformerConfig) -> None:
+@pytest.mark.parametrize("embodiment,dof", [("franka_panda", 8), ("so101", 6)])
+def test_looped_policy_franka_and_so101_contracts(embodiment: str, dof: int) -> None:
     torch.manual_seed(0)
-    model = LoopedTransformer(tiny_cfg)
-    input_ids = torch.randint(0, tiny_cfg.vocab_size, (2, 12))
+    cfg = PolicyConfig.tiny(state_dim=dof, action_dim=dof)
+    model = LoopedPolicyTransformer(cfg)
 
-    out = model(input_ids, num_loops=4)
-    assert isinstance(out, LoopedOutput)
-    assert out.logits.shape == (2, 12, tiny_cfg.vocab_size)
+    images = torch.randn(2, cfg.in_channels, cfg.img_size, cfg.img_size)
+    state = torch.randn(2, dof)
+    out = model(images, state, num_loops=4)
+
+    assert isinstance(out, PolicyOutput), f"Failed for {embodiment}"
+    assert out.actions.shape == (2, cfg.chunk_size, dof)
     assert out.halt_probs.shape == (2, 4)
     assert ((out.halt_probs > 0.0) & (out.halt_probs < 1.0)).all()
     assert out.loops_executed == 4
-    assert out.prelude_hidden.shape == (2, 12, tiny_cfg.d_model)
+    assert out.prelude_hidden.shape == (2, cfg.seq_len, cfg.d_model)
 
 
-def test_variable_loop_depth_changes_output(tiny_cfg: LoopedTransformerConfig) -> None:
+def test_variable_loop_depth_refines_actions(tiny_cfg: PolicyConfig) -> None:
     torch.manual_seed(0)
-    model = LoopedTransformer(tiny_cfg).eval()
-    input_ids = torch.randint(0, tiny_cfg.vocab_size, (2, 10))
+    model = LoopedPolicyTransformer(tiny_cfg).eval()
+    images = torch.randn(2, tiny_cfg.in_channels, tiny_cfg.img_size, tiny_cfg.img_size)
+    state = torch.randn(2, tiny_cfg.state_dim)
 
     with torch.no_grad():
-        out_k1 = model(input_ids, num_loops=1)
-        out_k4 = model(input_ids, num_loops=4)
+        out_k1 = model(images, state, num_loops=1)
+        out_k4 = model(images, state, num_loops=4)
 
     assert out_k1.loops_executed == 1
     assert out_k4.loops_executed == 4
-    # Prelude hidden state should be identical regardless of loop count
     assert torch.allclose(out_k1.prelude_hidden, out_k4.prelude_hidden, atol=1e-6)
-    # Deeper looping should refine the output logits
-    assert not torch.allclose(out_k1.logits, out_k4.logits)
+    assert not torch.allclose(out_k1.actions, out_k4.actions)
 
 
-def test_truncated_bptt_trains_prelude_core_and_coda(tiny_cfg: LoopedTransformerConfig) -> None:
+def test_truncated_bptt_trains_vision_prelude_core_and_coda(tiny_cfg: PolicyConfig) -> None:
     torch.manual_seed(0)
-    model = LoopedTransformer(tiny_cfg).train()
-    input_ids = torch.randint(0, tiny_cfg.vocab_size, (2, 10))
+    model = LoopedPolicyTransformer(tiny_cfg).train()
+    images = torch.randn(2, tiny_cfg.in_channels, tiny_cfg.img_size, tiny_cfg.img_size)
+    state = torch.randn(2, tiny_cfg.state_dim)
 
-    # Run 6 loops with only the last 2 in the autograd graph
-    out = model(input_ids, num_loops=6, bptt_steps=2)
-    loss = out.logits.pow(2).mean() + out.halt_probs.mean()
+    out = model(images, state, num_loops=6, bptt_steps=2)
+    loss = out.actions.pow(2).mean() + out.halt_probs.mean()
     loss.backward()
 
-    # Thanks to input injection (h_{k-1} + h_0) on the grad-enabled loops,
-    # prelude, core, coda, and halting_gate must ALL receive non-zero finite gradients!
     for name, module in [
-        ("tok_emb", model.tok_emb),
+        ("vision_encoder", model.vision_encoder),
+        ("proprio_proj", model.proprio_proj),
         ("prelude", model.prelude),
         ("core", model.core),
         ("coda", model.coda),
+        ("action_head", model.action_head),
         ("halting_gate", model.halting_gate),
     ]:
         grads = [p.grad for p in module.parameters() if p.grad is not None]
@@ -160,31 +179,51 @@ def test_truncated_bptt_trains_prelude_core_and_coda(tiny_cfg: LoopedTransformer
         assert all(torch.isfinite(g).all() for g in grads), f"Non-finite gradients on {name}"
 
 
-def test_early_exit_halts_before_max_loops(tiny_cfg: LoopedTransformerConfig) -> None:
+def test_early_exit_halts_before_max_loops(tiny_cfg: PolicyConfig) -> None:
     torch.manual_seed(0)
-    model = LoopedTransformer(tiny_cfg).eval()
-    # Bias halting gate high so sigmoid(logit) ~ 0.99 on loop 1
+    model = LoopedPolicyTransformer(tiny_cfg).eval()
     with torch.no_grad():
         model.halting_gate.weight.zero_()
         model.halting_gate.bias.fill_(5.0)
 
-    input_ids = torch.randint(0, tiny_cfg.vocab_size, (2, 8))
+    images = torch.randn(2, tiny_cfg.in_channels, tiny_cfg.img_size, tiny_cfg.img_size)
+    state = torch.randn(2, tiny_cfg.state_dim)
     with torch.no_grad():
-        out = model(input_ids, num_loops=8, early_exit_threshold=0.9)
+        out = model(images, state, num_loops=8, early_exit_threshold=0.9)
 
     assert out.loops_executed == 1
     assert out.halt_probs.shape == (2, 1)
 
 
-@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="Apple Silicon MPS unavailable")
-def test_mps_forward_backward_smoke(tiny_cfg: LoopedTransformerConfig) -> None:
-    device = torch.device("mps")
-    model = LoopedTransformer(tiny_cfg).to(device)
-    input_ids = torch.randint(0, tiny_cfg.vocab_size, (2, 16), device=device)
+def test_static_baseline_is_parameter_matched(tiny_cfg: PolicyConfig) -> None:
+    looped = LoopedPolicyTransformer(tiny_cfg)
+    baseline = StaticBaselineTransformer(tiny_cfg)
 
-    out = model(input_ids, num_loops=4, bptt_steps=2)
-    loss = out.logits.pow(2).mean()
+    images = torch.randn(2, tiny_cfg.in_channels, tiny_cfg.img_size, tiny_cfg.img_size)
+    state = torch.randn(2, tiny_cfg.state_dim)
+    out = baseline(images, state)
+
+    assert out.actions.shape == (2, tiny_cfg.chunk_size, tiny_cfg.action_dim)
+    assert out.loops_executed == 1
+    assert out.halt_probs.shape == (2, 1)
+
+    # Looped differs from Baseline ONLY by the tiny (d_model + 1) halting gate!
+    diff = abs(looped.count_parameters() - baseline.count_parameters())
+    assert diff == tiny_cfg.d_model + 1
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="Apple Silicon MPS unavailable")
+def test_mps_forward_backward_smoke(tiny_cfg: PolicyConfig) -> None:
+    device = torch.device("mps")
+    model = LoopedPolicyTransformer(tiny_cfg).to(device)
+    images = torch.randn(
+        2, tiny_cfg.in_channels, tiny_cfg.img_size, tiny_cfg.img_size, device=device
+    )
+    state = torch.randn(2, tiny_cfg.state_dim, device=device)
+
+    out = model(images, state, num_loops=4, bptt_steps=2)
+    loss = out.actions.pow(2).mean()
     loss.backward()
 
-    assert out.logits.device.type == "mps"
+    assert out.actions.device.type == "mps"
     assert torch.isfinite(loss)
