@@ -64,11 +64,6 @@ class LoopedActionExpert(nn.Module):
         self.config = config
 
         # TODO: build the modules:
-        #   - self.vlm_proj:       nn.Linear(config.vlm_dim, config.d_model)
-        #   - self.vlm_norm:       RMSNorm(config.d_model, config.norm_eps)
-        #   - self.proprio_proj:   nn.Linear(config.state_dim, config.d_model)
-        #   - self.action_queries: nn.Parameter(torch.randn(1, config.chunk_size,
-        #                                                   config.d_model) * 0.02)
         #   - self.rope:           RotaryEmbedding(config.head_dim, config.max_seq_len,
         #                                          config.rope_theta)
         #   - self.prelude:        nn.ModuleList of `n_prelude_layers` TransformerBlocks
@@ -77,7 +72,21 @@ class LoopedActionExpert(nn.Module):
         #   - self.final_norm:     RMSNorm(config.d_model, config.norm_eps)
         #   - self.action_head:    nn.Linear(config.d_model, config.action_dim)
         #   - self.halting_gate:   nn.Linear(config.d_model, 1)
+        self.vlm_proj = nn.Linear(config.vlm_dim, config.d_model) # (B, ~450, 2560) -> (B, ~450, 512)
+        self.vlm_norm = RMSNorm(config.d_model, config.norm_eps) # (B, ~450, 512) -> (B, ~450, 512)
+
+        self.proprio_proj = nn.Linear(config.state_dim, config.d_model) # (B, 1, 8) -> (B, 1, 512)
+        self.action_queries =nn.Parameter(torch.randn(1, config.chunk_size, config.d_model) * 0.02) # (B, 16, 512)
+
+        self.rope = 
+
+        self.prelude = nn.ModuleList of `n_prelude_layers` TransformerBlocks
+        self.core:           nn.ModuleList of `n_core_layers` TransformerBlocks (shared!)
+        self.coda:           nn.ModuleList of `n_coda_layers` TransformerBlocks
+
         _ = (RMSNorm, RotaryEmbedding, TransformerBlock)
+
+
         raise NotImplementedError("Implement LoopedActionExpert.__init__")
 
     def _run_blocks(
@@ -117,6 +126,19 @@ class LoopedActionExpert(nn.Module):
         Returns:
             ActionOutput(actions, halt_probs, loops_executed, prelude_hidden)
         """
+        self.vlm_features = vlm_features
+        self.state = state
+
+        vlm_features_shape = self.vlm_features.shape
+        self.seq_len = vlm_features_shape[1] + 1 + self.config.chunk_size
+
+        ### Model ###
+        x = self.vlm_proj(self.vlm_features)
+        x = self.vlm_norm(x)
+
+        s = self.proprio_proj(self.state)
+
+        
         raise NotImplementedError("Implement LoopedActionExpert.forward")
 
     def count_parameters(self, trainable_only: bool = True) -> int:
