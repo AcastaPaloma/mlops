@@ -1,0 +1,33 @@
+[project]
+name = "loopops"
+version = "0.1.0"
+description = "Elastic-depth Looped Transformer with 2027 production MLOps under live drift"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "torch>=2.6",
+    "numpy>=2.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "ruff>=0.9",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/loopops"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]

@@ -1,0 +1,229 @@
+\documentclass[letterpaper]{article}
+
+\usepackage[margin=0.48in, top=0.42in, bottom=0.42in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{anyfontsize}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage[most]{tcolorbox}
+\usepackage{tikz}
+\usepackage{hyperref}
+
+\usetikzlibrary{arrows.meta, positioning}
+
+% Color palette (clean modern indigo / slate / teal / amber)
+\definecolor{ink}{HTML}{182026}
+\definecolor{muted}{HTML}{4A5568}
+\definecolor{accent}{HTML}{1E40AF}
+\definecolor{accentlight}{HTML}{EFF6FF}
+\definecolor{tealaccent}{HTML}{0F766E}
+\definecolor{teallight}{HTML}{F0FDFA}
+\definecolor{amberaccent}{HTML}{B45309}
+\definecolor{amberlight}{HTML}{FFFBEB}
+\definecolor{bordergray}{HTML}{CBD5E1}
+\definecolor{codebg}{HTML}{F1F5F9}
+\definecolor{slatebg}{HTML}{F8FAFC}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=accent,
+  urlcolor=accent,
+  pdftitle={LoopOps: 2027 Production MLOps Walkthrough with Looped Transformers},
+}
+
+\color{ink}
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{2.5pt}
+
+% Ragged-right table column helpers (eliminates stretched spacing in narrow cells)
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+
+% Compact section headings
+\titleformat{\section}
+  {\fontsize{9.8pt}{11.5pt}\selectfont\bfseries\sffamily\color{accent}}
+  {\thesection.}{0.4em}{}[\vspace{-3.5pt}\textcolor{bordergray}{\rule{\linewidth}{0.5pt}}]
+\titlespacing*{\section}{0pt}{5.5pt}{3pt}
+
+% Tight lists
+\setlist[itemize]{leftmargin=1.1em, itemsep=1.5pt, topsep=1.5pt, parsep=0pt}
+\setlist[enumerate]{leftmargin=1.3em, itemsep=2pt, topsep=1.5pt, parsep=0pt}
+
+% Sleek inline code pills
+\newcommand{\code}[1]{{\setlength{\fboxsep}{1.1pt}\colorbox{codebg}{\ttfamily\fontsize{7.5pt}{8.5pt}\selectfont #1}}}
+
+\begin{document}
+\fontsize{8.7pt}{10.5pt}\selectfont
+
+% ============================================================================
+% HEADER BANNER
+% ============================================================================
+\begin{tcolorbox}[colframe=accent, colback=accent, coltext=white, arc=4pt, left=8pt, right=8pt, top=5.5pt, bottom=5.5pt, before skip=0pt, after skip=4pt]
+  {\fontsize{12pt}{14pt}\selectfont\bfseries\sffamily LoopOps: Serving an Elastic-Depth Looped Transformer to 2,000 AI Agents Under Live Drift}\\[2pt]
+  {\fontsize{7.8pt}{9.5pt}\selectfont\sffamily A 2027 Production MLOps Blueprint \;\;$\bullet$\;\; Translating Chip Huyen's \textit{Designing Machine Learning Systems} (2022) to Modern LLMs \;\;$\bullet$\;\; MacBook Pro M5 Pro (24\,GB) + Optional Cloud Burst}
+\end{tcolorbox}
+
+\begin{tcolorbox}[colframe=tealaccent, colback=teallight, title={\fontsize{8pt}{9.5pt}\selectfont\bfseries\sffamily The Core Pitch (Why This Project Will Stand Out)}, coltitle=white, colbacktitle=tealaccent, boxrule=0.6pt, arc=3pt, left=6pt, right=6pt, top=3.5pt, bottom=3.5pt, before skip=2pt, after skip=4pt]
+\fontsize{8.2pt}{9.9pt}\selectfont
+Most student ML projects stop at a Jupyter notebook with a loss curve. \textbf{LoopOps} builds a real, end-to-end 2027 production ML system around one of the most exciting new model architectures---a \textbf{Looped Transformer} ($\approx$90M parameters that ``thinks'' in $K\!\in\![1,16]$ recurrent loops). Instead of faking traffic, you will unleash \textbf{2,000 concurrent AI agents} calling your live API to solve verifiable multi-step tool/SQL tasks while you inject \textbf{live data and concept drift}. \textbf{The viral hook:} because a Looped Transformer dynamically chooses how many loops $K$ to think, \emph{average loop depth $\bar{K}$ becomes a zero-cost, architecture-native drift alarm}---and a \emph{live load-shedding dial} under traffic spikes. When the world shifts, $\bar{K}$ spikes, automatically triggering distributed continual learning, safety eval gates, and a zero-downtime canary rollout.
+\end{tcolorbox}
+
+% ============================================================================
+% SECTION 1: 2022 BOOK -> 2027 REALITY
+% ============================================================================
+\section{Updating the Book: 2022 Principles \texorpdfstring{$\to$}{->} 2027 Production Reality}
+Chip Huyen's \textit{Designing Machine Learning Systems} (2022) nails the \textbf{systems principles} (evals, serving trade-offs, drift, continual learning), even though its tool examples predate modern LLMs and agent traffic. Since your goal is \textbf{ML infra and production ops} rather than manual tabular feature engineering (Ch.\ 2--4), LoopOps translates Chapters 5--8 directly into the 2027 stack:
+
+\renewcommand{\arraystretch}{1.18}
+{\fontsize{8pt}{9.6pt}\selectfont
+\begin{tabularx}{\linewidth}{@{}L{0.18\linewidth}L{0.31\linewidth}Y@{}}
+\toprule
+\textbf{Book Pillar} & \textbf{2022 Textbook Pattern} & \textbf{2027 Modern Upgrade in LoopOps} \\
+\midrule
+\textbf{Ch.\ 5: Training \& Eval} & Single-GPU/DDP tabular or small NLP; offline accuracy \& slice tests. & \textbf{PyTorch FSDP2} (\code{fully\_shard}, TorchTitan pattern) + compute-vs-depth curves, behavioral invariance, \& forgetting matrix. \\
+\textbf{Ch.\ 6: Deployment} & REST API around static model; batch vs.\ online; basic quantization. & \textbf{Continuous batching} (\code{Ray Serve} / \code{vLLM}), shadow \& canary routing, plus \textbf{elastic loop-depth throttling} to protect p99 latency. \\
+\textbf{Ch.\ 7: Drift \& Failures} & Feature distribution shifts measured with tabular PSI / KS-tests. & \textbf{Embedding drift (MMD)} on hidden states + \textbf{loop-depth drift ($\bar{K}$)} + real-time deterministic sandbox verifier accuracy. \\
+\textbf{Ch.\ 8: Continual Learning} & Periodic full retraining on cron jobs; manual model handoffs. & \textbf{Event-driven CT}: drift alarm triggers \code{Prefect} $\to$ LoRA + experience replay $\to$ automated eval gate $\to$ auto-rollback canary. \\
+\bottomrule
+\end{tabularx}}
+
+% ============================================================================
+% SECTION 2: THE MODEL & TASK
+% ============================================================================
+\section{The Model \& Task: Why a \texorpdfstring{$\approx$}{~}90M Looped Transformer Is Perfect}
+\textbf{What is a Looped Transformer (in plain English)?} A standard Transformer passes text once through $L$ unique layers (e.g., 32 separate weight blocks). Inspired by 2025--2026 recurrent-depth LLMs (\textit{Huginn} and \textit{Ouro}), a \textbf{Looped Transformer} splits the network into three parts: a small \textbf{Prelude} (2 layers to encode the prompt), a shared \textbf{Core} (4 layers whose weights are \emph{reused} $K$ times in a loop), and a \textbf{Coda} (2 layers + a tiny \textbf{Halting Gate} that decides when the model is confident enough to stop looping).
+\begin{itemize}
+  \item \textbf{Sweet-Spot Size ($\approx$90M physical params, $d_{\text{model}}\!=\!768$, 12 heads):} In \code{bfloat16}, weights take only \textbf{$\approx$180\,MB}, fitting effortlessly in your \textbf{M5 Pro's 24\,GB unified memory} for rapid local iteration---yet unrolling $K\!=\!8\text{--}16$ loops gives the \emph{effective reasoning depth of a 36--68 layer Transformer}.
+  \item \textbf{How It Learns to ``Think Longer'':} During training, we sample a random loop count $K\!\sim\!\text{LogNormal}$ per batch (up to $K\!=\!16$) and backpropagate through only the final loops (\textbf{truncated BPTT}) so VRAM stays flat. Easy tokens converge by $K\!=\!2$; hard multi-step reasoning tasks use $K\!=\!10+$.
+  \item \textbf{The Task (Verifiable Agent Tool-Calling \& Mini-SQL/Logic):} Open-ended chatbots need expensive LLM-as-a-judge grading and have blurry drift. Instead, your 2,000 AI agents send structured prompts (multi-step JSON tool calls, mini-SQL queries, or symbolic rule chains) executed against a \textbf{fast deterministic sandbox verifier}. That gives \textbf{free, instant ground-truth labels} at thousands of req/sec---ideal for proving drift recovery and continual learning with hard numbers.
+  \item \textbf{Two Architecture-Meets-MLOps Superpowers:} (1) \textbf{Native Drift Sensor:} When prompts shift out of distribution, internal entropy stays high and $\bar{K}$ jumps \emph{before} labels arrive. (2) \textbf{Elastic SLA Load Shedding:} When 2,000 agents spike QPS and threaten p99 latency, the router lowers $K_{\max}$ (e.g., $12\!\to\!4$), gracefully trading a few accuracy points on hard prompts instead of crashing with HTTP 503 timeouts.
+\end{itemize}
+
+% ============================================================================
+% SECTION 3: END-TO-END ARCHITECTURE DIAGRAM
+% ============================================================================
+\section{End-to-End LoopOps System Architecture}
+\vspace{2pt}
+\begin{center}
+\begin{tikzpicture}[
+  node distance=0.45cm and 0.62cm,
+  box/.style={rectangle, rounded corners=3pt, draw=accent, fill=accentlight, thick, text width=3.35cm, minimum height=1.08cm, align=center, font=\fontsize{7.6pt}{9pt}\selectfont\sffamily},
+  ops/.style={rectangle, rounded corners=3pt, draw=tealaccent, fill=teallight, thick, text width=3.35cm, minimum height=1.08cm, align=center, font=\fontsize{7.6pt}{9pt}\selectfont\sffamily},
+  warn/.style={rectangle, rounded corners=3pt, draw=amberaccent, fill=amberlight, thick, text width=3.35cm, minimum height=1.08cm, align=center, font=\fontsize{7.6pt}{9pt}\selectfont\sffamily},
+  arr/.style={-{Stealth[length=2.2mm]}, thick, color=ink},
+  darr/.style={-{Stealth[length=2.2mm]}, thick, dashed, color=tealaccent}
+]
+  % Top row: Online Serving Path
+  \node[box] (agents) {\textbf{2,000 AI Agents}\\{\fontsize{6.8pt}{8pt}\selectfont Locust / \texttt{asyncio} swarm\\+ Live Drift Injector}};
+  \node[box, right=of agents] (router) {\textbf{Ray Serve Router}\\{\fontsize{6.8pt}{8pt}\selectfont Shadow / Canary split\\+ Elastic $K_{\max}$ SLA}};
+  \node[box, right=of router] (model) {\textbf{Looped LLM Server}\\{\fontsize{6.8pt}{8pt}\selectfont 90M Prelude--Core--Coda\\Dynamic $K\!\in\![1,16]$}};
+  \node[ops, right=of model] (verify) {\textbf{Sandbox Verifier}\\{\fontsize{6.8pt}{8pt}\selectfont Instant pass/fail +\\Metrics $\to$ Prometheus}};
+
+  % Bottom row: Continual Learning & Drift Loop
+  \node[warn, below=0.52cm of verify] (drift) {\textbf{Drift Watcher}\\{\fontsize{6.8pt}{8pt}\selectfont Prelude MMD shift\\+ Loop-depth $\bar{K}$ spike}};
+  \node[ops, left=of drift] (train) {\textbf{FSDP2 CT Job}\\{\fontsize{6.8pt}{8pt}\selectfont Prefect $\to$ LoRA +\\20\% Replay Buffer}};
+  \node[ops, left=of train] (eval) {\textbf{Auto Eval Gate}\\{\fontsize{6.8pt}{8pt}\selectfont Slice, Invariance \&\\Forgetting Matrix}};
+  \node[ops, left=of eval] (reg) {\textbf{MLflow 3 Registry}\\{\fontsize{6.8pt}{8pt}\selectfont Versioned weights\\Promote / Rollback}};
+
+  % Arrows
+  \draw[arr] (agents) -- (router);
+  \draw[arr] (router) -- (model);
+  \draw[arr] (model) -- (verify);
+  \draw[arr] (verify) -- (drift);
+  \draw[arr] (drift) -- node[above, font=\fontsize{6.6pt}{7.5pt}\selectfont\sffamily, color=amberaccent]{alarm} (train);
+  \draw[arr] (train) -- (eval);
+  \draw[arr] (eval) -- node[above, font=\fontsize{6.6pt}{7.5pt}\selectfont\sffamily, color=tealaccent]{pass} (reg);
+  \draw[darr] (reg.north) -- ++(0,0.20) -| node[pos=0.25, above, font=\fontsize{6.6pt}{7.5pt}\selectfont\sffamily, color=tealaccent]{hot-swap canary} (router.south);
+\end{tikzpicture}
+\end{center}
+
+\newpage
+% ============================================================================
+% PAGE 2: STACK, ROADMAP & FIRST STEPS
+% ============================================================================
+\section{The 2027 Production Tool Stack (M5 Pro Local + Optional Cloud Burst)}
+Every tool below reflects real 2026--2027 AI infra while running \textbf{95\% free on your M5 Pro (24\,GB)} via Python + Docker Compose, bursting to cloud GPUs for $\approx$\$15--\$25 total only for real multi-GPU scaling benchmarks.
+
+\renewcommand{\arraystretch}{1.08}
+{\fontsize{7.8pt}{9.2pt}\selectfont
+\begin{tabularx}{\linewidth}{@{}L{0.15\linewidth}L{0.23\linewidth}L{0.31\linewidth}Y@{}}
+\toprule
+\textbf{System Layer} & \textbf{2027 Tools} & \textbf{Plain-English Role} & \textbf{M5 Pro vs.\ Cloud Burst} \\
+\midrule
+\textbf{Model \& Training} & PyTorch 2.x, \code{torch.compile}, \code{uv} & Prelude--Core--Coda model, halting gate, and reproducible Python env. & Runs natively on \textbf{M5 Pro MPS} GPU for fast local dev. \\
+\textbf{Distributed} & \code{torchrun}, \textbf{FSDP2} (\code{fully\_shard}, DCP), \code{SkyPilot} & Shard weights/gradients across GPUs (TorchTitan style) + async ckpts. & Test 2 ranks locally (\code{gloo}); burst to \textbf{4$\times$ A100/H100} (2\,h, $\approx$\$15). \\
+\textbf{Registry \& Trace} & \textbf{MLflow 3} (Docker) & Track runs, version checkpoints, manage \code{canary}/\code{prod} tags \& traces. & Local Docker Compose (zero cost, production-identical API). \\
+\textbf{Serving \& Route} & \textbf{Ray Serve} + \code{FastAPI} (+ optional \textbf{vLLM}) & Dynamic batching, shadow/canary splits, and elastic $K_{\max}$ SLA caps. & \textbf{Ray Serve + MPS/MLX} local; opt.\ 1$\times$ L40S ($\approx$\$2/h) for \code{vLLM}. \\
+\textbf{Eval \& Load} & Sandbox verifier, \code{pytest}, \textbf{Locust} / \code{asyncio} & Slice tests, invariance, forgetting matrix, \& \textbf{2,000 concurrent agents}. & Runs locally against your live serving endpoint. \\
+\textbf{Monitoring \& CT} & \textbf{Prometheus}, \textbf{Grafana}, \textbf{Evidently}, \textbf{Prefect} & Live QPS/p99/$\bar{K}$ dashboards, drift alarms, and automated CT jobs. & Full observability + CT stack in one \code{docker-compose.yml}. \\
+\bottomrule
+\end{tabularx}}
+
+% ============================================================================
+% SECTION 5: EQUAL-DIFFICULTY 6-PHASE ROADMAP
+% ============================================================================
+\section{Step-by-Step Build Plan (Equal Depth Across All Five Pillars)}
+Each phase delivers a working milestone and a shareable chart ($\approx$1 week/phase alongside classes, or 2--3 intense weeks full-time).
+
+{\fontsize{8.35pt}{9.9pt}\selectfont
+\begin{enumerate}[leftmargin=1.25em, itemsep=1.8pt, topsep=1.5pt]
+  \item \textbf{Phase 1 --- Looped Transformer \& Local Baseline (M5 Pro):}
+  Build the $\approx$90M Prelude--Core--Coda Transformer from scratch (RMSNorm, RoPE, SwiGLU, shared 4-layer Core, 1-layer Halting Gate). Generate a verifiable synthetic dataset of multi-step tool-calling / mini-SQL tasks (Easy 1-step to Hard 5-step) and train on MPS with randomized $K\!\in\![1,16]$ + truncated BPTT. \textit{Done when:} fixing $K\!=\!1,2,4,8,16$ at test time shows a clear monotonic accuracy climb on hard tasks.
+
+  \item \textbf{Phase 2 --- Real Distributed Training with FSDP2:}
+  Refactor training into a \code{torchrun} entrypoint with PyTorch \textbf{FSDP2} (\code{fully\_shard} on Prelude/Core/Coda, \code{bfloat16}, Distributed Checkpoint \code{DCP}), mirroring TorchTitan. Verify 2 ranks locally on CPU/\code{gloo}, then run a short \code{SkyPilot}/\code{Modal} burst on 1, 2, and 4 GPUs logging loss, tok/s, VRAM, and scaling efficiency to MLflow. \textit{Done when:} you have a real 1-vs-2-vs-4 GPU scaling chart and a base checkpoint in MLflow.
+
+  \item \textbf{Phase 3 --- Production Evaluation Harness (Chip Huyen Ch.\ 5):}
+  Build an automated \code{eval/} suite ($<$2\,min per checkpoint): (a) \textbf{Accuracy vs.\ $K$} curve; (b) \textbf{Slice evals} by step count and tool family; (c) \textbf{Behavioral tests} (prompt-rephrasing invariance + harder-constraint directional checks); (d) \textbf{Catastrophic forgetting matrix} (old vs.\ new domains); and (e) \textbf{Serving latency} (TTFT, p50/p95/p99). \textit{Done when:} one command emits a JSON pass/fail deployment gate.
+
+  \item \textbf{Phase 4 --- High-Concurrency Serving \& 2,000-Agent Load Test (Ch.\ 6):}
+  Deploy via \textbf{Ray Serve} with dynamic micro-batching and an \textbf{elastic-$K$ controller} (capping $K_{\max}$ when queue delay spikes). Stream QPS, TTFT, p99, verifier accuracy, and $\bar{K}$ to \textbf{Prometheus + Grafana}. Unleash \textbf{2,000 concurrent async AI agents} via \code{Locust}. \textit{Done when:} you benchmark static serving (tail-latency timeouts) vs.\ elastic-$K$ serving (stable p99 under 2,000 agents).
+
+  \item \textbf{Phase 5 --- Live Drift Injection \& Closed-Loop Continual Learning (Ch.\ 7--8):}
+  Under live 2,000-agent traffic, inject: (1) \textbf{Covariate Shift} (surge to 4--5 step queries) and (2) \textbf{Concept Drift} (mutated tool schema + new constraint). Watch prelude MMD drift and $\bar{K}$ spike in \textbf{Grafana} before accuracy drops. Your watcher fires a \textbf{Prefect} CT flow: harvest failed/high-$K$ traces + \textbf{20\% replay buffer} $\to$ fast \textbf{LoRA fine-tune} on the Core $\to$ Phase 3 \textbf{Eval Gate} $\to$ \textbf{Shadow (0\%) $\to$ 10\% Canary $\to$ 100\% Prod} with auto-rollback on regression. \textit{Done when:} the system detects drift and self-heals live with zero downtime.
+
+  \item \textbf{Phase 6 --- Viral Walkthrough \& Open-Source Release:}
+  Ship the GitHub repo, one-command \code{docker compose up} demo, and blog + Twitter thread anchored by \textbf{4 hero charts}: (1) Accuracy vs.\ $K$, (2) 1--4 GPU FSDP2 scaling, (3) 2,000-agent p99 saved by elastic-$K$ shedding, and (4) live Grafana drift $\to$ $\bar{K}$ spike $\to$ auto-retrain $\to$ canary recovery timeline.
+\end{enumerate}}
+
+% ============================================================================
+% SECTION 6: REPO LAYOUT & HOW WE START TOGETHER
+% ============================================================================
+\section{Workspace Layout \& How We Start Together Right Now}
+\vspace{1pt}
+\begin{tcbraster}[raster columns=2, raster equal height=rows, raster column skip=8pt, raster before skip=1pt, raster after skip=0pt]
+\begin{tcolorbox}[colframe=bordergray, colback=slatebg, title={\fontsize{7.8pt}{9pt}\selectfont\bfseries\sffamily Clean Production Repo Layout}, coltitle=white, colbacktitle=ink, boxrule=0.6pt, arc=3pt, left=6pt, right=6pt, top=3.5pt, bottom=3.5pt]
+{\ttfamily\fontsize{7.2pt}{8.7pt}\selectfont
+\begin{tabular}{@{}l@{\hspace{5pt}}l@{}}
+\textbf{mlops/} & \\
+|-- pyproject.toml & {\color{muted}\# uv deps + ruff/pytest} \\
+|-- docker-compose.yml & {\color{muted}\# MLflow, Prom, Grafana} \\
+|-- src/model/ & {\color{muted}\# LoopedTransformer + gate} \\
+|-- src/data/ & {\color{muted}\# Verifiable task generator} \\
+|-- src/train/ & {\color{muted}\# FSDP2 torchrun + LoRA CT} \\
+|-- src/eval/ & {\color{muted}\# Slices, forgetting, gates} \\
+|-- src/serve/ & {\color{muted}\# Ray Serve + elastic-K} \\
+|-- src/ops/ & {\color{muted}\# Drift watcher + Prefect} \\
++-- agents/ & {\color{muted}\# 2,000-agent Locust swarm}
+\end{tabular}}
+\end{tcolorbox}
+\begin{tcolorbox}[colframe=amberaccent, colback=amberlight, title={\fontsize{7.8pt}{9pt}\selectfont\bfseries\sffamily Your Next 30 Minutes (Where We Start Together)}, coltitle=white, colbacktitle=amberaccent, boxrule=0.6pt, arc=3pt, left=6pt, right=6pt, top=3.5pt, bottom=3.5pt]
+\fontsize{7.8pt}{9.3pt}\selectfont
+\begin{enumerate}[leftmargin=1.15em, itemsep=2pt, topsep=1pt]
+  \item \textbf{Pick the task flavor:} Choose whether your 2,000 agents solve \emph{JSON tool-calling}, \emph{mini-SQL queries}, or \emph{multi-step rule/math chains} (all have fast deterministic verifiers).
+  \item \textbf{Scaffold the workspace:} Initialize \code{uv}, verify PyTorch MPS on your M5 Pro, and start \code{docker-compose.yml} (MLflow 3 + Prometheus + Grafana).
+  \item \textbf{Ship Milestone 0 today:} Code the $\approx$90M \code{LoopedTransformer}, run forward passes at $K\!=\!1,4,8$ on your M5 Pro, and log our first run to MLflow.
+\end{enumerate}
+\end{tcolorbox}
+\end{tcbraster}
+
+\end{document}
