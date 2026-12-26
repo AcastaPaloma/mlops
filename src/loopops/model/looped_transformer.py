@@ -63,31 +63,27 @@ class LoopedActionExpert(nn.Module):
         super().__init__()
         self.config = config
 
-        # TODO: build the modules:
-        #   - self.rope:           RotaryEmbedding(config.head_dim, config.max_seq_len,
-        #                                          config.rope_theta)
-        #   - self.prelude:        nn.ModuleList of `n_prelude_layers` TransformerBlocks
-        #   - self.core:           nn.ModuleList of `n_core_layers` TransformerBlocks (shared!)
-        #   - self.coda:           nn.ModuleList of `n_coda_layers` TransformerBlocks
-        #   - self.final_norm:     RMSNorm(config.d_model, config.norm_eps)
-        #   - self.action_head:    nn.Linear(config.d_model, config.action_dim)
-        #   - self.halting_gate:   nn.Linear(config.d_model, 1)
-        self.vlm_proj = nn.Linear(config.vlm_dim, config.d_model) # (B, ~450, 2560) -> (B, ~450, 512)
-        self.vlm_norm = RMSNorm(config.d_model, config.norm_eps) # (B, ~450, 512) -> (B, ~450, 512)
+        self.vlm_proj = nn.Linear(config.vlm_dim, config.d_model)
+        self.vlm_norm = RMSNorm(config.d_model, config.norm_eps)
+        self.proprio_proj = nn.Linear(config.state_dim, config.d_model)
+        self.action_queries = nn.Parameter(
+            torch.randn(1, config.chunk_size, config.d_model) * 0.02
+        )
+        self.rope = RotaryEmbedding(config.head_dim, config.max_seq_len, config.rope_theta)
 
-        self.proprio_proj = nn.Linear(config.state_dim, config.d_model) # (B, 1, 8) -> (B, 1, 512)
-        self.action_queries =nn.Parameter(torch.randn(1, config.chunk_size, config.d_model) * 0.02) # (B, 16, 512)
+        self.prelude = nn.ModuleList(
+            [TransformerBlock(config) for _ in range(config.n_prelude_layers)]
+        )
+        self.core = nn.ModuleList(
+            [TransformerBlock(config) for _ in range(config.n_core_layers)]
+        )
+        self.coda = nn.ModuleList(
+            [TransformerBlock(config) for _ in range(config.n_coda_layers)]
+        )
 
-        self.rope = 
-
-        self.prelude = nn.ModuleList of `n_prelude_layers` TransformerBlocks
-        self.core:           nn.ModuleList of `n_core_layers` TransformerBlocks (shared!)
-        self.coda:           nn.ModuleList of `n_coda_layers` TransformerBlocks
-
-        _ = (RMSNorm, RotaryEmbedding, TransformerBlock)
-
-
-        raise NotImplementedError("Implement LoopedActionExpert.__init__")
+        self.final_norm = RMSNorm(config.d_model, config.norm_eps)
+        self.action_head = nn.Linear(config.d_model, config.action_dim)
+        self.halting_gate = nn.Linear(config.d_model, 1)
 
     def _run_blocks(
         self,
@@ -110,36 +106,73 @@ class LoopedActionExpert(nn.Module):
     ) -> ActionOutput:
         """
         Args:
-            vlm_features:         (B, N_vlm, vlm_dim) hidden states from Molmo3-4B
-                                  (N_vlm can vary per batch, up to config.max_vlm_tokens)
-            state:                (B, state_dim) robot proprioceptive state
+            vlm_features:         (B, n_vlm, config.vlm_dim) hidden states from Molmo3-4B
+            state:                (B, config.state_dim) robot proprioceptive state
             num_loops:            Core loop count K (defaults to config.default_loops)
             bptt_steps:           Truncated BPTT window during training
-                                  (defaults to config.bptt_steps). Loops before (K - bptt_steps)
-                                  run under `torch.no_grad()`.
-                                  Hint: keep `h_0` live (with grad!) in `h + h_0` on grad-enabled
-                                  loops so gradients flow back to `vlm_proj`, `proprio_proj`,
-                                  and `prelude` (and into Molmo3 LoRA in Run 2 FSDP2!).
-            early_exit_threshold: Optional float in (0, 1). If set (eval/serving time),
-                                  stop looping early once `halt_prob.min() >= early_exit_threshold`.
+                                  (defaults to config.bptt_steps)
+            early_exit_threshold: Optional float in (0, 1). Stop looping early once
+                                  `p_halt.min() >= early_exit_threshold`.
 
         Returns:
             ActionOutput(actions, halt_probs, loops_executed, prelude_hidden)
         """
-        self.vlm_features = vlm_features
-        self.state = state
+        batch_size, n_vlm, _ = vlm_features.shape
+        seq_len = n_vlm + 1 + self.config.chunk_size
+        if seq_len > self.config.max_seq_len:
+            raise ValueError(
+                f"seq_len ({seq_len}) exceeds config.max_seq_len ({self.config.max_seq_len})"
+            )
 
-        vlm_features_shape = self.vlm_features.shape
-        self.seq_len = vlm_features_shape[1] + 1 + self.config.chunk_size
+        k_loops = self.config.default_loops if num_loops is None else num_loops
+        if k_loops < 1:
+            raise ValueError(f"num_loops ({k_loops}) must be >= 1")
+        bptt_window = self.config.bptt_steps if bptt_steps is None else bptt_steps
 
-        ### Model ###
-        x = self.vlm_proj(self.vlm_features)
-        x = self.vlm_norm(x)
+        # 1. Tokenize VLM features, proprioception, and learnable action-chunk queries
+        vlm_tokens = self.vlm_norm(self.vlm_proj(vlm_features))  # (B, n_vlm, d_model)
+        proprio_token = self.proprio_proj(state).unsqueeze(1)  # (B, 1, d_model)
+        queries = self.action_queries.expand(batch_size, -1, -1)  # (B, chunk_size, d_model)
+        x = torch.cat([vlm_tokens, proprio_token, queries], dim=1)  # (B, seq_len, d_model)
 
-        s = self.proprio_proj(self.state)
+        cos, sin = self.rope(seq_len)
 
-        
-        raise NotImplementedError("Implement LoopedActionExpert.forward")
+        # 2. Prelude: produces anchor representation h_0 (also returned for MMD drift)
+        h_0 = self._run_blocks(self.prelude, x, cos, sin)
+
+        # 3. Recurrent Core with input injection (h + h_0), truncated BPTT, and halting gate
+        no_grad_loops = max(0, k_loops - bptt_window) if self.training else 0
+        h = h_0
+        halt_probs_list: list[torch.Tensor] = []
+
+        for k in range(k_loops):
+            if k < no_grad_loops:
+                with torch.no_grad():
+                    h = self._run_blocks(self.core, h + h_0, cos, sin)
+                    pooled = h[:, -self.config.chunk_size :, :].mean(dim=1)
+                    p_halt = torch.sigmoid(self.halting_gate(pooled)).squeeze(-1)
+            else:
+                h = self._run_blocks(self.core, h + h_0, cos, sin)
+                pooled = h[:, -self.config.chunk_size :, :].mean(dim=1)
+                p_halt = torch.sigmoid(self.halting_gate(pooled)).squeeze(-1)
+
+            halt_probs_list.append(p_halt)
+            if early_exit_threshold is not None and p_halt.min().item() >= early_exit_threshold:
+                break
+
+        halt_probs = torch.stack(halt_probs_list, dim=1)  # (B, loops_executed)
+
+        # 4. Coda & Action Head
+        h = self.final_norm(self._run_blocks(self.coda, h, cos, sin))
+        action_tokens = h[:, -self.config.chunk_size :, :]  # (B, chunk_size, d_model)
+        actions = self.action_head(action_tokens)  # (B, chunk_size, action_dim)
+
+        return ActionOutput(
+            actions=actions,
+            halt_probs=halt_probs,
+            loops_executed=len(halt_probs_list),
+            prelude_hidden=h_0,
+        )
 
     def count_parameters(self, trainable_only: bool = True) -> int:
         params = (p for p in self.parameters() if (p.requires_grad or not trainable_only))
@@ -157,13 +190,59 @@ class StaticActionBaseline(nn.Module):
     def __init__(self, config: ActionExpertConfig) -> None:
         super().__init__()
         self.config = config
-        # TODO: instantiate the same frontend/head + `config.physical_layers` unique blocks
-        # (No halting_gate needed; return ones of shape (B, 1) for halt_probs and loops_executed=1)
-        raise NotImplementedError("Implement StaticActionBaseline.__init__")
+
+        self.vlm_proj = nn.Linear(config.vlm_dim, config.d_model)
+        self.vlm_norm = RMSNorm(config.d_model, config.norm_eps)
+        self.proprio_proj = nn.Linear(config.state_dim, config.d_model)
+        self.action_queries = nn.Parameter(
+            torch.randn(1, config.chunk_size, config.d_model) * 0.02
+        )
+        self.rope = RotaryEmbedding(config.head_dim, config.max_seq_len, config.rope_theta)
+
+        self.blocks = nn.ModuleList(
+            [TransformerBlock(config) for _ in range(config.physical_layers)]
+        )
+        self.final_norm = RMSNorm(config.d_model, config.norm_eps)
+        self.action_head = nn.Linear(config.d_model, config.action_dim)
+
+    def _run_blocks(
+        self,
+        blocks: nn.ModuleList,
+        x: torch.Tensor,
+        cos: torch.Tensor,
+        sin: torch.Tensor,
+    ) -> torch.Tensor:
+        for block in blocks:
+            x = block(x, cos, sin)
+        return x
 
     def forward(self, vlm_features: torch.Tensor, state: torch.Tensor) -> ActionOutput:
         """Run a single forward pass (no looping) and return an ActionOutput."""
-        raise NotImplementedError("Implement StaticActionBaseline.forward")
+        batch_size, n_vlm, _ = vlm_features.shape
+        seq_len = n_vlm + 1 + self.config.chunk_size
+        if seq_len > self.config.max_seq_len:
+            raise ValueError(
+                f"seq_len ({seq_len}) exceeds config.max_seq_len ({self.config.max_seq_len})"
+            )
+
+        vlm_tokens = self.vlm_norm(self.vlm_proj(vlm_features))
+        proprio_token = self.proprio_proj(state).unsqueeze(1)
+        queries = self.action_queries.expand(batch_size, -1, -1)
+        x = torch.cat([vlm_tokens, proprio_token, queries], dim=1)
+
+        cos, sin = self.rope(seq_len)
+        h = self._run_blocks(self.blocks, x, cos, sin)
+
+        h_norm = self.final_norm(h)
+        actions = self.action_head(h_norm[:, -self.config.chunk_size :, :])
+        halt_probs = torch.ones(batch_size, 1, device=vlm_features.device, dtype=actions.dtype)
+
+        return ActionOutput(
+            actions=actions,
+            halt_probs=halt_probs,
+            loops_executed=1,
+            prelude_hidden=h,
+        )
 
     def count_parameters(self, trainable_only: bool = True) -> int:
         params = (p for p in self.parameters() if (p.requires_grad or not trainable_only))
