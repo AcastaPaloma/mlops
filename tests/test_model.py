@@ -1,5 +1,9 @@
 """Unit tests for the Vision-Action Looped Transformer & Static Baseline.
 
+Contracts verified against:
+  - `lerobot/libero` (Franka Panda: 2 cams, state_dim=8, action_dim=7, 40 tasks)
+  - `lerobot/so101_sim_blue_cube` (SO-101: 2 cams, state_dim=6, action_dim=6, 1 task)
+
 Run one test at a time as you build each component:
     uv run pytest -k test_rmsnorm
     uv run pytest -k test_rotary
@@ -35,6 +39,17 @@ def tiny_cfg() -> PolicyConfig:
     return PolicyConfig.tiny()
 
 
+def _rand_images(cfg: PolicyConfig, batch_size: int = 2, device: str | torch.device = "cpu"):
+    return torch.randn(
+        batch_size,
+        cfg.num_cameras,
+        cfg.in_channels,
+        cfg.img_size,
+        cfg.img_size,
+        device=device,
+    )
+
+
 def test_rmsnorm_shape_and_unit_rms() -> None:
     torch.manual_seed(0)
     norm = RMSNorm(d_model=32)
@@ -61,14 +76,19 @@ def test_rotary_embedding_shapes_and_norm_preservation() -> None:
     assert not torch.allclose(x_rot[:, :, 1:, :], x[:, :, 1:, :])
 
 
-def test_patch_vision_encoder_shape(tiny_cfg: PolicyConfig) -> None:
+def test_patch_vision_encoder_multicam_shape(tiny_cfg: PolicyConfig) -> None:
     torch.manual_seed(0)
     enc = PatchVisionEncoder(tiny_cfg)
-    images = torch.randn(2, tiny_cfg.in_channels, tiny_cfg.img_size, tiny_cfg.img_size)
+    images = _rand_images(tiny_cfg, batch_size=2)
     tokens = enc(images)
 
-    assert tokens.shape == (2, tiny_cfg.num_patches, tiny_cfg.d_model)
+    assert tokens.shape == (2, tiny_cfg.total_vision_tokens, tiny_cfg.d_model)
     assert torch.isfinite(tokens).all()
+    # Different camera views should produce distinct tokens (even if given identical frames)
+    same_cam = images[:, :1].expand(-1, tiny_cfg.num_cameras, -1, -1, -1)
+    same_tokens = enc(same_cam)
+    n_p = tiny_cfg.num_patches
+    assert not torch.allclose(same_tokens[:, :n_p], same_tokens[:, n_p : 2 * n_p])
 
 
 def test_attention_bidirectional_and_causal() -> None:
@@ -120,28 +140,59 @@ def test_transformer_block_residual_shape(tiny_cfg: PolicyConfig) -> None:
     assert torch.isfinite(y).all()
 
 
-@pytest.mark.parametrize("embodiment,dof", [("franka_panda", 8), ("so101", 6)])
-def test_looped_policy_franka_and_so101_contracts(embodiment: str, dof: int) -> None:
+@pytest.mark.parametrize(
+    "embodiment,state_dim,action_dim,num_cams,num_tasks",
+    [
+        ("libero_franka", 8, 7, 2, 40),
+        ("so101", 6, 6, 2, 1),
+    ],
+)
+def test_looped_policy_libero_and_so101_contracts(
+    embodiment: str,
+    state_dim: int,
+    action_dim: int,
+    num_cams: int,
+    num_tasks: int,
+) -> None:
     torch.manual_seed(0)
-    cfg = PolicyConfig.tiny(state_dim=dof, action_dim=dof)
+    cfg = PolicyConfig.tiny(
+        state_dim=state_dim,
+        action_dim=action_dim,
+        num_cameras=num_cams,
+        num_tasks=num_tasks,
+    )
     model = LoopedPolicyTransformer(cfg)
 
-    images = torch.randn(2, cfg.in_channels, cfg.img_size, cfg.img_size)
-    state = torch.randn(2, dof)
-    out = model(images, state, num_loops=4)
+    images = _rand_images(cfg, batch_size=2)
+    state = torch.randn(2, state_dim)
+    task_ids = torch.randint(0, num_tasks, (2,))
+    out = model(images, state, task_ids=task_ids, num_loops=4)
 
     assert isinstance(out, PolicyOutput), f"Failed for {embodiment}"
-    assert out.actions.shape == (2, cfg.chunk_size, dof)
+    assert out.actions.shape == (2, cfg.chunk_size, action_dim)
     assert out.halt_probs.shape == (2, 4)
     assert ((out.halt_probs > 0.0) & (out.halt_probs < 1.0)).all()
     assert out.loops_executed == 4
     assert out.prelude_hidden.shape == (2, cfg.seq_len, cfg.d_model)
 
 
+def test_task_conditioning_changes_actions(tiny_cfg: PolicyConfig) -> None:
+    torch.manual_seed(0)
+    model = LoopedPolicyTransformer(tiny_cfg).eval()
+    images = _rand_images(tiny_cfg, batch_size=2)
+    state = torch.randn(2, tiny_cfg.state_dim)
+
+    with torch.no_grad():
+        out_t0 = model(images, state, task_ids=torch.tensor([0, 0]), num_loops=2)
+        out_t1 = model(images, state, task_ids=torch.tensor([1, 2]), num_loops=2)
+
+    assert not torch.allclose(out_t0.actions, out_t1.actions)
+
+
 def test_variable_loop_depth_refines_actions(tiny_cfg: PolicyConfig) -> None:
     torch.manual_seed(0)
     model = LoopedPolicyTransformer(tiny_cfg).eval()
-    images = torch.randn(2, tiny_cfg.in_channels, tiny_cfg.img_size, tiny_cfg.img_size)
+    images = _rand_images(tiny_cfg, batch_size=2)
     state = torch.randn(2, tiny_cfg.state_dim)
 
     with torch.no_grad():
@@ -157,22 +208,25 @@ def test_variable_loop_depth_refines_actions(tiny_cfg: PolicyConfig) -> None:
 def test_truncated_bptt_trains_vision_prelude_core_and_coda(tiny_cfg: PolicyConfig) -> None:
     torch.manual_seed(0)
     model = LoopedPolicyTransformer(tiny_cfg).train()
-    images = torch.randn(2, tiny_cfg.in_channels, tiny_cfg.img_size, tiny_cfg.img_size)
+    images = _rand_images(tiny_cfg, batch_size=2)
     state = torch.randn(2, tiny_cfg.state_dim)
+    task_ids = torch.tensor([0, 1])
 
-    out = model(images, state, num_loops=6, bptt_steps=2)
+    out = model(images, state, task_ids=task_ids, num_loops=6, bptt_steps=2)
     loss = out.actions.pow(2).mean() + out.halt_probs.mean()
     loss.backward()
 
     for name, module in [
         ("vision_encoder", model.vision_encoder),
         ("proprio_proj", model.proprio_proj),
+        ("task_emb", model.task_emb),
         ("prelude", model.prelude),
         ("core", model.core),
         ("coda", model.coda),
         ("action_head", model.action_head),
         ("halting_gate", model.halting_gate),
     ]:
+        assert module is not None
         grads = [p.grad for p in module.parameters() if p.grad is not None]
         assert len(grads) > 0, f"No gradients reached {name}"
         assert any(g.abs().sum() > 0 for g in grads), f"Zero gradients on {name}"
@@ -186,7 +240,7 @@ def test_early_exit_halts_before_max_loops(tiny_cfg: PolicyConfig) -> None:
         model.halting_gate.weight.zero_()
         model.halting_gate.bias.fill_(5.0)
 
-    images = torch.randn(2, tiny_cfg.in_channels, tiny_cfg.img_size, tiny_cfg.img_size)
+    images = _rand_images(tiny_cfg, batch_size=2)
     state = torch.randn(2, tiny_cfg.state_dim)
     with torch.no_grad():
         out = model(images, state, num_loops=8, early_exit_threshold=0.9)
@@ -199,7 +253,7 @@ def test_static_baseline_is_parameter_matched(tiny_cfg: PolicyConfig) -> None:
     looped = LoopedPolicyTransformer(tiny_cfg)
     baseline = StaticBaselineTransformer(tiny_cfg)
 
-    images = torch.randn(2, tiny_cfg.in_channels, tiny_cfg.img_size, tiny_cfg.img_size)
+    images = _rand_images(tiny_cfg, batch_size=2)
     state = torch.randn(2, tiny_cfg.state_dim)
     out = baseline(images, state)
 
@@ -216,12 +270,11 @@ def test_static_baseline_is_parameter_matched(tiny_cfg: PolicyConfig) -> None:
 def test_mps_forward_backward_smoke(tiny_cfg: PolicyConfig) -> None:
     device = torch.device("mps")
     model = LoopedPolicyTransformer(tiny_cfg).to(device)
-    images = torch.randn(
-        2, tiny_cfg.in_channels, tiny_cfg.img_size, tiny_cfg.img_size, device=device
-    )
+    images = _rand_images(tiny_cfg, batch_size=2, device=device)
     state = torch.randn(2, tiny_cfg.state_dim, device=device)
+    task_ids = torch.tensor([0, 1], device=device)
 
-    out = model(images, state, num_loops=4, bptt_steps=2)
+    out = model(images, state, task_ids=task_ids, num_loops=4, bptt_steps=2)
     loss = out.actions.pow(2).mean()
     loss.backward()
 

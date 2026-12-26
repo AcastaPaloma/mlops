@@ -78,24 +78,34 @@ def apply_rotary_emb(
 
 
 class PatchVisionEncoder(nn.Module):
-    """Lightweight ViT-style patchify stem: RGB image (B, C, H, W) -> patch tokens (B, N_p, D).
+    """Multi-camera ViT-style patchify stem: (B, V, C, H, W) -> (B, V * N_p, D).
 
-    Uses a single strided Conv2d(in_channels, d_model, kernel_size=patch_size, stride=patch_size),
-    flattens spatial dims (H', W') -> N_p, and adds learnable 2D patch position embeddings.
-    Later you can swap this for a frozen DINOv2/SigLIP encoder without changing the backbone!
+    Matches `lerobot/libero` (`image` + `image2` wrist cam) and `lerobot/so101_sim_blue_cube`
+    (front + wrist cam). Applies a shared Conv2d(in_channels, d_model, k=patch_size, s=patch_size)
+    to every camera view, adds learnable spatial `pos_emb (1, 1, N_p, D)` and per-camera
+    `cam_emb (1, num_cameras, 1, D)`, flattens `(V, N_p)` -> `V * N_p`, and applies RMSNorm.
+
+    Later (Track B1), swap this encoder for frozen Molmo3-4B features without changing the backbone!
     """
 
     def __init__(self, config: PolicyConfig) -> None:
         super().__init__()
+        self.num_cameras = config.num_cameras
         # TODO:
         #   - self.patch_proj: nn.Conv2d(in_channels, d_model, kernel_size=patch_size,
         #                                stride=patch_size)
-        #   - self.pos_emb: nn.Parameter of shape (1, config.num_patches, config.d_model)
+        #   - self.pos_emb: nn.Parameter of shape (1, 1, config.num_patches, config.d_model)
+        #   - self.cam_emb: nn.Parameter of shape (1, config.num_cameras, 1, config.d_model)
         #   - self.norm: RMSNorm(config.d_model, config.norm_eps)
         raise NotImplementedError("Implement PatchVisionEncoder.__init__")
 
     def forward(self, images: torch.Tensor) -> torch.Tensor:
-        """Args: images (B, C, H, W) -> Returns: patch tokens (B, num_patches, d_model)."""
+        """Args:
+            images: (B, V, C, H, W) multi-camera RGB frames (also accept (B, C, H, W) if V == 1
+                    by unsqueezing dim=1).
+        Returns:
+            patch tokens of shape (B, V * num_patches, d_model).
+        """
         raise NotImplementedError("Implement PatchVisionEncoder.forward")
 
 

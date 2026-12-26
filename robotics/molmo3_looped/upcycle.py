@@ -32,9 +32,9 @@ class Molmo3LoopConfig:
     loop_end_layer: int = 20
     max_loops: int = 6
     bptt_steps: int = 2
-    # Robotics action chunk specs (Franka Panda = 8 DoF, SO-101 = 6 DoF)
+    # Robotics action chunk specs (LIBERO Franka: 8D state, 7D action; SO-101: 6D state & action)
     state_dim: int = 8
-    action_dim: int = 8
+    action_dim: int = 7
     chunk_size: int = 16
     # Sufficiency / early-exit threshold (LoopVLA-style dynamic halting)
     early_exit_threshold: float = 0.85
