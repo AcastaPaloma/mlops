@@ -1,9 +1,8 @@
-"""Core Vision + Transformer building blocks (reusable for Vision-Action & Part 2 LLM).
+"""Core Transformer building blocks (reusable for Track B1 Action Expert & Part 2 LLM).
 
 Implement each class below in order and verify with:
     uv run pytest -k test_rmsnorm
     uv run pytest -k test_rotary
-    uv run pytest -k test_patch_vision
     uv run pytest -k test_attention
     uv run pytest -k test_swiglu
     uv run pytest -k test_transformer_block
@@ -15,7 +14,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from loopops.model.config import PolicyConfig
+from loopops.model.config import ActionExpertConfig
 
 
 class RMSNorm(nn.Module):
@@ -77,46 +76,14 @@ def apply_rotary_emb(
     raise NotImplementedError("Implement apply_rotary_emb")
 
 
-class PatchVisionEncoder(nn.Module):
-    """Multi-camera ViT-style patchify stem: (B, V, C, H, W) -> (B, V * N_p, D).
-
-    Matches `lerobot/libero` (`image` + `image2` wrist cam) and `lerobot/so101_sim_blue_cube`
-    (front + wrist cam). Applies a shared Conv2d(in_channels, d_model, k=patch_size, s=patch_size)
-    to every camera view, adds learnable spatial `pos_emb (1, 1, N_p, D)` and per-camera
-    `cam_emb (1, num_cameras, 1, D)`, flattens `(V, N_p)` -> `V * N_p`, and applies RMSNorm.
-
-    Later (Track B1), swap this encoder for frozen Molmo3-4B features without changing the backbone!
-    """
-
-    def __init__(self, config: PolicyConfig) -> None:
-        super().__init__()
-        self.num_cameras = config.num_cameras
-        # TODO:
-        #   - self.patch_proj: nn.Conv2d(in_channels, d_model, kernel_size=patch_size,
-        #                                stride=patch_size)
-        #   - self.pos_emb: nn.Parameter of shape (1, 1, config.num_patches, config.d_model)
-        #   - self.cam_emb: nn.Parameter of shape (1, config.num_cameras, 1, config.d_model)
-        #   - self.norm: RMSNorm(config.d_model, config.norm_eps)
-        raise NotImplementedError("Implement PatchVisionEncoder.__init__")
-
-    def forward(self, images: torch.Tensor) -> torch.Tensor:
-        """Args:
-            images: (B, V, C, H, W) multi-camera RGB frames (also accept (B, C, H, W) if V == 1
-                    by unsqueezing dim=1).
-        Returns:
-            patch tokens of shape (B, V * num_patches, d_model).
-        """
-        raise NotImplementedError("Implement PatchVisionEncoder.forward")
-
-
 class MultiHeadSelfAttention(nn.Module):
     """Multi-head self-attention with RoPE and PyTorch SDPA.
 
-    Supports both bidirectional attention (is_causal=False, for Vision-Action policy)
+    Supports both bidirectional attention (is_causal=False, for Track B1 Action Expert)
     and causal attention (is_causal=True, for Part 2 autoregressive math/LLM).
     """
 
-    def __init__(self, config: PolicyConfig) -> None:
+    def __init__(self, config: ActionExpertConfig) -> None:
         super().__init__()
         self.n_heads = config.n_heads
         self.head_dim = config.head_dim
@@ -143,7 +110,7 @@ class MultiHeadSelfAttention(nn.Module):
 class SwiGLUFFN(nn.Module):
     """SwiGLU Feed-Forward Network: down_proj(SiLU(gate_proj(x)) * up_proj(x))."""
 
-    def __init__(self, config: PolicyConfig) -> None:
+    def __init__(self, config: ActionExpertConfig) -> None:
         super().__init__()
         # TODO: define gate_proj (d_model -> d_ff), up_proj (d_model -> d_ff),
         # and down_proj (d_ff -> d_model)
@@ -157,7 +124,7 @@ class SwiGLUFFN(nn.Module):
 class TransformerBlock(nn.Module):
     """Pre-norm Transformer block: RMSNorm -> Attn -> Residual -> RMSNorm -> SwiGLU -> Residual."""
 
-    def __init__(self, config: PolicyConfig) -> None:
+    def __init__(self, config: ActionExpertConfig) -> None:
         super().__init__()
         # TODO: instantiate norm1, attn (MultiHeadSelfAttention), norm2, ffn
         raise NotImplementedError("Implement TransformerBlock.__init__")
