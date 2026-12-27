@@ -1,0 +1,76 @@
+{
+  "stages": [
+    {
+      "label": "Fixed K=12 (2,000 agents)",
+      "users": 2000,
+      "requested_k": 12,
+      "requests": 2187,
+      "failures": 0,
+      "rps": 110.49,
+      "p50_ms": 8800.0,
+      "p95_ms": 13000.0,
+      "p99_ms": 14000.0,
+      "max_ms": 14000.0,
+      "health_after": {
+        "status": "ok",
+        "device": "mps",
+        "prod_model": "looped",
+        "canary_model": "static",
+        "elastic_k_enabled": false,
+        "k_cap": 12,
+        "sla_ms": 50.0,
+        "drift_alarm": true,
+        "prelude_mmd": 0.03119,
+        "mean_k": 12.0
+      }
+    },
+    {
+      "label": "Elastic-K ON (2,000 agents)",
+      "users": 2000,
+      "requested_k": 12,
+      "requests": 4987,
+      "failures": 0,
+      "rps": 254.48,
+      "p50_ms": 150.0,
+      "p95_ms": 5900.0,
+      "p99_ms": 7700.0,
+      "max_ms": 7754.0,
+      "health_after": {
+        "status": "ok",
+        "device": "mps",
+        "prod_model": "looped",
+        "canary_model": "static",
+        "elastic_k_enabled": true,
+        "k_cap": 1,
+        "sla_ms": 50.0,
+        "drift_alarm": false,
+        "prelude_mmd": 0.03292,
+        "mean_k": 1.57
+      }
+    },
+    {
+      "label": "Live Drift (sigma=3.0, 1,000 agents)",
+      "users": 1000,
+      "requested_k": 8,
+      "requests": 2651,
+      "failures": 0,
+      "rps": 177.86,
+      "p50_ms": 66.0,
+      "p95_ms": 710.0,
+      "p99_ms": 790.0,
+      "max_ms": 800.0,
+      "health_after": {
+        "status": "ok",
+        "device": "mps",
+        "prod_model": "looped",
+        "canary_model": "static",
+        "elastic_k_enabled": true,
+        "k_cap": 1,
+        "sla_ms": 50.0,
+        "drift_alarm": false,
+        "prelude_mmd": 0.03161,
+        "mean_k": 1.484
+      }
+    }
+  ]
+}

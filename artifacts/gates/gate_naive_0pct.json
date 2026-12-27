@@ -1,0 +1,26 @@
+{
+  "verdict": "REJECT_ROLLBACK",
+  "passed": false,
+  "checks": {
+    "retention_domain_a": false,
+    "adaptation_domain_b": true,
+    "noise_invariance": true,
+    "latency_sla": true
+  },
+  "thresholds": {
+    "max_forgetting_delta_a": 0.05,
+    "min_gain_domain_b": 0.05,
+    "max_invariance_delta": 0.15,
+    "max_latency_ms": 50.0
+  },
+  "metrics": {
+    "prod_domain_a_l1": 0.3956,
+    "cand_domain_a_l1": 0.4969,
+    "forgetting_delta_a": 0.1013,
+    "prod_domain_b_l1": 0.7867,
+    "cand_domain_b_l1": 0.355,
+    "adaptation_gain_b": 0.4318,
+    "noise_invariance_l1": 0.0723,
+    "latency_k4_ms": 21.71
+  }
+}

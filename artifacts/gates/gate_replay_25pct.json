@@ -1,0 +1,26 @@
+{
+  "verdict": "PROMOTE_CANARY",
+  "passed": true,
+  "checks": {
+    "retention_domain_a": true,
+    "adaptation_domain_b": true,
+    "noise_invariance": true,
+    "latency_sla": true
+  },
+  "thresholds": {
+    "max_forgetting_delta_a": 0.05,
+    "min_gain_domain_b": 0.05,
+    "max_invariance_delta": 0.15,
+    "max_latency_ms": 50.0
+  },
+  "metrics": {
+    "prod_domain_a_l1": 0.3956,
+    "cand_domain_a_l1": 0.3956,
+    "forgetting_delta_a": -0.0,
+    "prod_domain_b_l1": 0.7867,
+    "cand_domain_b_l1": 0.3529,
+    "adaptation_gain_b": 0.4339,
+    "noise_invariance_l1": 0.0609,
+    "latency_k4_ms": 20.54
+  }
+}
