@@ -1,0 +1,83 @@
+{
+  "results": [
+    {
+      "model": "cl-replay25-K4",
+      "model_type": "looped",
+      "num_loops": 4,
+      "normal_and_sensitivity": {
+        "normal_success": true,
+        "steps": 76,
+        "visual_vs_black_l1": 0.1653,
+        "temporal_vision_vs_t0_l1": 0.2659,
+        "language_wrong_prompt_l1": 0.0477,
+        "proprio_vs_zero_state_l1": 0.1347,
+        "vision_to_proprio_ratio": 1.974
+      },
+      "frozen_t0_rollout": {
+        "success_while_blind": false,
+        "lifted_bowl_cm": -5.76,
+        "min_eef_to_plate_m": 0.035,
+        "video": "videos/diagnostics/cl-replay25-K4_frozen_t0.mp4"
+      },
+      "stolen_bowl_test": {
+        "triggered_steal": true,
+        "steal_step": 56,
+        "ghost_acted_to_plate_while_empty": true,
+        "opened_empty_gripper_over_plate": true,
+        "min_dist_plate_while_empty_m": 0.046,
+        "re_grasped_bowl_after_steal": false,
+        "recovered_full_success": false,
+        "video": "videos/diagnostics/cl-replay25-K4_stolen_bowl.mp4"
+      },
+      "ood_shift_10cm": {
+        "shift_cm": 10.8,
+        "success": true,
+        "lifted_shifted_bowl_cm": 4.68,
+        "min_eef_dist_to_memorized_old_spot_m": 0.033,
+        "min_eef_dist_to_shifted_bowl_m": 0.021,
+        "tracked_shifted_bowl": true,
+        "video": "videos/diagnostics/cl-replay25-K4_ood_shift.mp4"
+      }
+    },
+    {
+      "model": "static-432ep-K1",
+      "model_type": "static",
+      "num_loops": 1,
+      "normal_and_sensitivity": {
+        "normal_success": true,
+        "steps": 77,
+        "visual_vs_black_l1": 0.1394,
+        "temporal_vision_vs_t0_l1": 0.2194,
+        "language_wrong_prompt_l1": 0.0486,
+        "proprio_vs_zero_state_l1": 0.0914,
+        "vision_to_proprio_ratio": 2.401
+      },
+      "frozen_t0_rollout": {
+        "success_while_blind": false,
+        "lifted_bowl_cm": -4.48,
+        "min_eef_to_plate_m": 0.027,
+        "video": "videos/diagnostics/static-432ep-K1_frozen_t0.mp4"
+      },
+      "stolen_bowl_test": {
+        "triggered_steal": true,
+        "steal_step": 51,
+        "ghost_acted_to_plate_while_empty": true,
+        "opened_empty_gripper_over_plate": true,
+        "min_dist_plate_while_empty_m": 0.053,
+        "re_grasped_bowl_after_steal": true,
+        "recovered_full_success": true,
+        "video": "videos/diagnostics/static-432ep-K1_stolen_bowl.mp4"
+      },
+      "ood_shift_10cm": {
+        "shift_cm": 10.8,
+        "success": true,
+        "lifted_shifted_bowl_cm": 7.27,
+        "min_eef_dist_to_memorized_old_spot_m": 0.101,
+        "min_eef_dist_to_shifted_bowl_m": 0.019,
+        "tracked_shifted_bowl": true,
+        "video": "videos/diagnostics/static-432ep-K1_ood_shift.mp4"
+      }
+    }
+  ],
+  "wall_s": 211.5
+}
