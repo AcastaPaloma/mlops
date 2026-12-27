@@ -7,6 +7,23 @@ dependencies = [
     "torch>=2.6",
     "numpy>=2.0",
     "mlflow>=3.0",
+    "transformers>=5.27.1",
+    "accelerate>=1.16.0",
+    "pillow>=13.0.0",
+    "datasets>=5.2.0",
+    "safetensors>=0.8.0",
+    "tqdm>=4.70.2",
+    "einops>=0.8.2",
+    "torchvision>=0.29.2",
+    "hf-libero>=0.1.6",
+    "imageio>=2.39.0",
+    "imageio-ffmpeg>=0.8.2",
+    "fastapi>=0.168.5",
+    "uvicorn[standard]>=0.58.0",
+    "prometheus-client>=0.27.0",
+    "locust>=2.48.0",
+    "httpx>=0.29.0",
+    "ray[serve]>=2.61.0",
 ]
 
 [dependency-groups]
