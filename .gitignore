@@ -12,8 +12,11 @@ build/
 # ML artifacts & local runs
 mlruns/
 mlartifacts/
+mlflow.db
 checkpoints/
 data/generated/
+data/cached/
+artifacts/locust_csv/
 *.pt
 *.safetensors
 
