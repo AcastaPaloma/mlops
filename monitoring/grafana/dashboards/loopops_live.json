@@ -1,0 +1,117 @@
+{
+  "id": null,
+  "uid": "loopops-live",
+  "title": "LoopOps: Elastic-Depth Looped Policy Production Dashboard",
+  "tags": ["loopops", "mlops", "robotics"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "2s",
+  "time": { "from": "now-15m", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Fleet Throughput (Requests / sec by Variant)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "sum by (variant, model) (rate(loopops_requests_total[15s]))",
+          "legendFormat": "{{variant}} ({{model}})"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "reqps" } }
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "End-to-End Inference Latency (p50 / p95 / p99 vs SLA)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(loopops_request_latency_ms_bucket[30s])))",
+          "legendFormat": "p50 (ms)"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(loopops_request_latency_ms_bucket[30s])))",
+          "legendFormat": "p95 (ms)"
+        },
+        {
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(loopops_request_latency_ms_bucket[30s])))",
+          "legendFormat": "p99 (ms)"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "ms" } }
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Elastic-K SLA Controller (Live K_max Cap & Concurrent In-Flight Agents)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "loopops_elastic_k_cap",
+          "legendFormat": "Elastic K_max Cap"
+        },
+        {
+          "expr": "loopops_inflight_requests",
+          "legendFormat": "In-Flight Requests"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Architecture-Native Drift Sensor: Mean Loop Depth (K-bar) & Halt Confidence",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "loopops_mean_loops",
+          "legendFormat": "Mean Loops Executed (K-bar)"
+        },
+        {
+          "expr": "loopops_mean_halt_prob",
+          "legendFormat": "Mean Halt Confidence (p_halt)"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Prelude Embedding Drift (Online RBF MMD vs Baseline)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "loopops_prelude_mmd_drift",
+          "legendFormat": "Prelude MMD Drift Score"
+        },
+        {
+          "expr": "loopops_drift_alarm_active",
+          "legendFormat": "Drift Alarm (1=Triggered)"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Micro-Batch Size & Shadow Divergence (Action L1 Delta)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "loopops_last_batch_size",
+          "legendFormat": "Micro-Batch Size"
+        },
+        {
+          "expr": "loopops_shadow_action_l1_delta",
+          "legendFormat": "Shadow vs Prod Action L1 Delta"
+        }
+      ]
+    }
+  ]
+}
