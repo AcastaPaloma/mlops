@@ -54,6 +54,7 @@ class ActionOutput:
     halt_probs: torch.Tensor  # (B, loops_executed) in (0, 1)
     loops_executed: int
     prelude_hidden: torch.Tensor  # (B, T, d_model)
+    step_actions: list[torch.Tensor] | None = None  # Optional intermediate actions for Ouro loss
 
 
 class LoopedActionExpert(nn.Module):
@@ -85,6 +86,17 @@ class LoopedActionExpert(nn.Module):
         self.action_head = nn.Linear(config.d_model, config.action_dim)
         self.halting_gate = nn.Linear(config.d_model, 1)
 
+        # GLM-5.4-style pre-loop norm + lightweight per-token progressive gate (keeps norms bounded)
+        gate_dim = max(16, config.d_model // 8)
+        self.loop_norm = RMSNorm(config.d_model, config.norm_eps)
+        self.loop_gate = nn.Sequential(
+            nn.Linear(config.d_model, gate_dim),
+            nn.SiLU(),
+            nn.Linear(gate_dim, config.d_model),
+        )
+        # Negative bias -> gentle initial blend (~0.12) so deep loops refine rather than shock h
+        nn.init.constant_(self.loop_gate[-1].bias, -2.0)
+
     def _run_blocks(
         self,
         blocks: nn.ModuleList,
@@ -96,6 +108,15 @@ class LoopedActionExpert(nn.Module):
             x = block(x, cos, sin)
         return x
 
+    def _decode_actions(
+        self,
+        h: torch.Tensor,
+        cos: torch.Tensor,
+        sin: torch.Tensor,
+    ) -> torch.Tensor:
+        h_out = self.final_norm(self._run_blocks(self.coda, h, cos, sin))
+        return self.action_head(h_out[:, -self.config.chunk_size :, :])
+
     def forward(
         self,
         vlm_features: torch.Tensor,
@@ -103,6 +124,7 @@ class LoopedActionExpert(nn.Module):
         num_loops: int | None = None,
         bptt_steps: int | None = None,
         early_exit_threshold: float | None = None,
+        return_all_steps: bool = False,
     ) -> ActionOutput:
         """
         Args:
@@ -140,21 +162,27 @@ class LoopedActionExpert(nn.Module):
         # 2. Prelude: produces anchor representation h_0 (also returned for MMD drift)
         h_0 = self._run_blocks(self.prelude, x, cos, sin)
 
-        # 3. Recurrent Core with input injection (h + h_0), truncated BPTT, and halting gate
+        # 3. Recurrent Core with normalized input injection, GLM-5.4 progressive gate, & BPTT
         no_grad_loops = max(0, k_loops - bptt_window) if self.training else 0
         h = h_0
         halt_probs_list: list[torch.Tensor] = []
+        step_actions: list[torch.Tensor] | None = [] if return_all_steps else None
 
         for k in range(k_loops):
-            if k < no_grad_loops:
-                with torch.no_grad():
-                    h = self._run_blocks(self.core, h + h_0, cos, sin)
-                    pooled = h[:, -self.config.chunk_size :, :].mean(dim=1)
-                    p_halt = torch.sigmoid(self.halting_gate(pooled)).squeeze(-1)
-            else:
-                h = self._run_blocks(self.core, h + h_0, cos, sin)
+            use_no_grad = k < no_grad_loops
+            with torch.set_grad_enabled(not use_no_grad):
+                core_in = self.loop_norm(h) + h_0
+                candidate = self._run_blocks(self.core, core_in, cos, sin)
+                if k == 0:
+                    h = candidate
+                else:
+                    gate = torch.sigmoid(self.loop_gate(h))
+                    h = (1.0 - gate) * h + gate * candidate
                 pooled = h[:, -self.config.chunk_size :, :].mean(dim=1)
                 p_halt = torch.sigmoid(self.halting_gate(pooled)).squeeze(-1)
+
+                if step_actions is not None and not use_no_grad:
+                    step_actions.append(self._decode_actions(h, cos, sin))
 
             halt_probs_list.append(p_halt)
             if early_exit_threshold is not None and p_halt.min().item() >= early_exit_threshold:
@@ -162,16 +190,19 @@ class LoopedActionExpert(nn.Module):
 
         halt_probs = torch.stack(halt_probs_list, dim=1)  # (B, loops_executed)
 
-        # 4. Coda & Action Head
-        h = self.final_norm(self._run_blocks(self.coda, h, cos, sin))
-        action_tokens = h[:, -self.config.chunk_size :, :]  # (B, chunk_size, d_model)
-        actions = self.action_head(action_tokens)  # (B, chunk_size, action_dim)
+        # 4. Coda & Action Head (reuse last decoded step if deep supervision already computed it)
+        actions = (
+            step_actions[-1]
+            if (step_actions is not None and len(step_actions) > 0)
+            else self._decode_actions(h, cos, sin)
+        )
 
         return ActionOutput(
             actions=actions,
             halt_probs=halt_probs,
             loops_executed=len(halt_probs_list),
             prelude_hidden=h_0,
+            step_actions=step_actions,
         )
 
     def count_parameters(self, trainable_only: bool = True) -> int:

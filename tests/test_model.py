@@ -184,6 +184,8 @@ def test_truncated_bptt_trains_vlm_proj_prelude_core_and_coda(
         ("coda", model.coda),
         ("action_head", model.action_head),
         ("halting_gate", model.halting_gate),
+        ("loop_norm", model.loop_norm),
+        ("loop_gate", model.loop_gate),
     ]:
         grads = [p.grad for p in module.parameters() if p.grad is not None]
         assert len(grads) > 0, f"No gradients reached {name}"
@@ -219,9 +221,23 @@ def test_static_baseline_is_parameter_matched(tiny_cfg: ActionExpertConfig) -> N
     assert out.loops_executed == 1
     assert out.halt_probs.shape == (2, 1)
 
-    # Looped differs from Baseline ONLY by the tiny (d_model + 1) halting gate!
-    diff = abs(looped.count_parameters() - baseline.count_parameters())
-    assert diff == tiny_cfg.d_model + 1
+    # Looped differs from Baseline only by the tiny halting gate + GLM-5.4 bottleneck loop gate
+    n_looped = looped.count_parameters()
+    n_base = baseline.count_parameters()
+    assert abs(n_looped - n_base) / n_base < 0.02
+
+
+def test_deep_supervision_returns_bptt_step_actions(tiny_cfg: ActionExpertConfig) -> None:
+    torch.manual_seed(0)
+    model = LoopedActionExpert(tiny_cfg).train()
+    vlm_features = torch.randn(2, 16, tiny_cfg.vlm_dim)
+    state = torch.randn(2, tiny_cfg.state_dim)
+
+    out = model(vlm_features, state, num_loops=6, bptt_steps=3, return_all_steps=True)
+    assert out.step_actions is not None
+    assert len(out.step_actions) == 3
+    assert all(a.shape == (2, tiny_cfg.chunk_size, tiny_cfg.action_dim) for a in out.step_actions)
+    assert torch.allclose(out.step_actions[-1], out.actions)
 
 
 @pytest.mark.skipif(not torch.backends.mps.is_available(), reason="Apple Silicon MPS unavailable")
