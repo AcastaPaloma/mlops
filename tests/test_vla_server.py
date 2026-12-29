@@ -50,11 +50,16 @@ def test_vla_server_health_predict_and_hot_swap(tmp_path: Path) -> None:
     def fake_vlm(_m: np.ndarray, _w: np.ndarray, _p: str, n_tokens: int) -> torch.Tensor:
         return torch.zeros((1, n_tokens, 128), dtype=torch.float32)
 
+    def fake_cam(_s: str, _t: int, _q: np.ndarray, _v: np.ndarray):
+        img = np.zeros((32, 32, 3), dtype=np.uint8)
+        return img, img
+
     runtime = VLARuntime(
         entries=[e0, e1],
         initial_idx=0,
         device=torch.device("cpu"),
         vlm_encoder=fake_vlm,
+        camera_renderer=fake_cam,
         preload_vlm=False,
     )
     client = TestClient(create_vla_app(runtime))
@@ -83,6 +88,23 @@ def test_vla_server_health_predict_and_hot_swap(tmp_path: Path) -> None:
     assert d1["policy_name"] == "cl_looped_replay-25pct"
     assert d1["loops_executed"] == 3
     assert len(d1["actions"]) == 4
+
+    rs = client.post(
+        "/predict_state",
+        json={
+            "suite_name": "libero_spatial",
+            "task_id": 0,
+            "qpos": [0.0] * 10,
+            "qvel": [0.0] * 10,
+            "state_8d": [0.0] * 8,
+            "task_language": "pick up bowl",
+            "num_loops": 2,
+            "replan_steps": 3,
+        },
+    )
+    assert rs.status_code == 200
+    assert rs.json()["loops_executed"] == 2
+    assert len(rs.json()["actions"]) == 3
 
     sw = client.post("/switch_policy", json={"policy": "static_432ep-v1"})
     assert sw.status_code == 200

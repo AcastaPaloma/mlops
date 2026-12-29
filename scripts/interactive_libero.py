@@ -17,8 +17,6 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import base64
-import io
 import math
 import os
 import queue
@@ -31,21 +29,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-os.environ.setdefault("MUJOCO_GL", "cgl")
-
 import httpx
 import mujoco
 import mujoco.viewer
 import numpy as np
 from libero.libero import benchmark, get_libero_path
 from libero.libero.envs.env_wrapper import ControlEnv
-from PIL import Image
 
 SUITES: tuple[str, ...] = ("libero_spatial", "libero_10", "libero_goal", "libero_object")
 LIBERO_CONTROL_DT = 1.0 / 20.0
 VIEWER_DT = 1.0 / 60.0
 SETTLE_STEPS = 10
-RENDER_SIZE = 256
 
 
 def _maybe_reexec_mjpython() -> None:
@@ -85,12 +79,6 @@ def _extract_state_8d(obs: dict[str, np.ndarray]) -> list[float]:
     eef_aa = _quat2axisangle(obs["robot0_eef_quat"])
     gripper = obs["robot0_gripper_qpos"].astype(np.float32)
     return np.concatenate([eef_pos, eef_aa, gripper], axis=0).astype(float).tolist()
-
-
-def _encode_rgb_b64(img: np.ndarray) -> str:
-    buf = io.BytesIO()
-    Image.fromarray(img).save(buf, format="JPEG", quality=92)
-    return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
 def _ensure_vla_server(
@@ -227,24 +215,6 @@ def _set_default_free_camera(cam: mujoco.MjvCamera) -> None:
     cam.elevation = -26.0
 
 
-def _make_visual_scene_option() -> mujoco.MjvOption:
-    vopt = mujoco.MjvOption()
-    vopt.geomgroup[:] = [0, 1, 1, 0, 0, 0]
-    return vopt
-
-
-def _render_policy_cameras(
-    renderer: mujoco.Renderer,
-    data: mujoco.MjData,
-    vopt: mujoco.MjvOption,
-) -> tuple[np.ndarray, np.ndarray]:
-    renderer.update_scene(data, camera="agentview", scene_option=vopt)
-    main_rgb = renderer.render()[:, ::-1].copy()
-    renderer.update_scene(data, camera="robot0_eye_in_hand", scene_option=vopt)
-    wrist_rgb = renderer.render()[:, ::-1].copy()
-    return main_rgb, wrist_rgb
-
-
 def _create_libero_env(
     suite_name: str,
     task_id: int,
@@ -280,8 +250,10 @@ def _reset_and_settle(env: ControlEnv, init_state: np.ndarray) -> dict[str, np.n
 @dataclass(frozen=True)
 class RemoteInferenceReq:
     generation_id: int
-    main_rgb: np.ndarray
-    wrist_rgb: np.ndarray
+    suite_name: str
+    task_id: int
+    qpos: list[float]
+    qvel: list[float]
     state_8d: list[float]
     task_language: str
     num_loops: int
@@ -439,15 +411,17 @@ class AsyncHTTPClientWorker:
                     req: RemoteInferenceReq = payload
                     try:
                         body = {
-                            "main_rgb_b64": _encode_rgb_b64(req.main_rgb),
-                            "wrist_rgb_b64": _encode_rgb_b64(req.wrist_rgb),
+                            "suite_name": req.suite_name,
+                            "task_id": req.task_id,
+                            "qpos": req.qpos,
+                            "qvel": req.qvel,
                             "state_8d": req.state_8d,
                             "task_language": req.task_language,
                             "num_loops": req.num_loops,
                             "replan_steps": req.replan_steps,
                             "early_exit_threshold": req.early_exit_threshold,
                         }
-                        r = client.post("/predict", json=body)
+                        r = client.post("/predict_state", json=body)
                         r.raise_for_status()
                         data = r.json()
                         actions = [np.asarray(a, dtype=np.float32) for a in data["actions"]]
@@ -699,8 +673,6 @@ def main() -> None:
     obs = _reset_and_settle(env, init_states[args.episode_idx % len(init_states)])
     model = env.sim.model._model
     data = env.sim.data._data
-    renderer = mujoco.Renderer(model, height=RENDER_SIZE, width=RENDER_SIZE)
-    vopt = _make_visual_scene_option()
 
     state = InteractiveState(
         suite_idx=suite_idx,
@@ -891,20 +863,24 @@ def main() -> None:
                     with state_lock:
                         state.step_once_requested = False
 
-            # Pipelined prefetch: request next chunk when <= 4 actions remain (~200ms lead)
+            # Pipelined prefetch: request next chunk when <= 4 actions remain (~200ms lead).
+            # Zero offscreen CGL rendering in mjpython — server renders from qpos/qvel!
             should_query = (inf_on or step_once) and not success
             prefetch_watermark = 4 if inf_on else 0
             if should_query and len(action_queue) <= prefetch_watermark:
                 status = worker.status_snapshot()
                 if status["ready"] and not status["busy"] and not status["switching_policy"]:
                     with viewer.lock():
-                        main_rgb, wrist_rgb = _render_policy_cameras(renderer, data, vopt)
+                        qpos_list = data.qpos.astype(float).tolist()
+                        qvel_list = data.qvel.astype(float).tolist()
                         state_8d = _extract_state_8d(obs)
                     worker.submit_predict(
                         RemoteInferenceReq(
                             generation_id=cur_gen,
-                            main_rgb=main_rgb,
-                            wrist_rgb=wrist_rgb,
+                            suite_name=suite_name,
+                            task_id=task_id,
+                            qpos=qpos_list,
+                            qvel=qvel_list,
                             state_8d=state_8d,
                             task_language=task_language,
                             num_loops=cur_loops,
@@ -960,7 +936,6 @@ def main() -> None:
         deadline = time.perf_counter() + 2.0
         while viewer.is_running() and time.perf_counter() < deadline:
             time.sleep(0.02)
-        renderer.close()
         env.close()
         worker.close()
 
