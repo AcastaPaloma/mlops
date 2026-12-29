@@ -79,14 +79,23 @@ class MolmoVLMBackend:
 
         dtype = torch.bfloat16 if self.device.type in {"mps", "cuda"} else torch.float32
         if on_stage is not None:
-            on_stage("Loading Molmo3-4B processor & shards...")
+            on_stage(f"Loading Molmo3-4B directly to {self.device.type.upper()}...")
         self._processor = AutoProcessor.from_pretrained(self.model_id, trust_remote_code=True)
-        model = AutoModelForImageTextToText.from_pretrained(
-            self.model_id, dtype=dtype, trust_remote_code=True
-        )
-        if on_stage is not None:
-            on_stage(f"Moving Molmo3-4B to {self.device.type.upper()} (~15s)...")
-        self._vlm = model.to(self.device).eval()
+        if self.device.type in {"mps", "cuda"}:
+            self._vlm = AutoModelForImageTextToText.from_pretrained(
+                self.model_id,
+                dtype=dtype,
+                trust_remote_code=True,
+                device_map=self.device.type,
+            ).eval()
+        else:
+            self._vlm = (
+                AutoModelForImageTextToText.from_pretrained(
+                    self.model_id, dtype=dtype, trust_remote_code=True
+                )
+                .to(self.device)
+                .eval()
+            )
         if on_stage is not None:
             on_stage("Molmo3-4B ready")
 
