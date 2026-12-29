@@ -72,20 +72,23 @@ class MolmoVLMBackend:
         self._processor: Any = None
         self._vlm: Any = None
 
-    def load(self) -> None:
+    def load(self, on_stage: Callable[[str], None] | None = None) -> None:
         if self._vlm is not None:
             return
         from transformers import AutoModelForImageTextToText, AutoProcessor
 
         dtype = torch.bfloat16 if self.device.type in {"mps", "cuda"} else torch.float32
+        if on_stage is not None:
+            on_stage("Loading Molmo3-4B processor & shards...")
         self._processor = AutoProcessor.from_pretrained(self.model_id, trust_remote_code=True)
-        self._vlm = (
-            AutoModelForImageTextToText.from_pretrained(
-                self.model_id, dtype=dtype, trust_remote_code=True
-            )
-            .to(self.device)
-            .eval()
+        model = AutoModelForImageTextToText.from_pretrained(
+            self.model_id, dtype=dtype, trust_remote_code=True
         )
+        if on_stage is not None:
+            on_stage(f"Moving Molmo3-4B to {self.device.type.upper()} (~15s)...")
+        self._vlm = model.to(self.device).eval()
+        if on_stage is not None:
+            on_stage("Molmo3-4B ready")
 
     def encode(
         self,
@@ -174,8 +177,10 @@ class AsyncPolicyWorker:
         self._stats: dict[str, Any] | None = None
 
         self._is_loading_vlm = self._preload_vlm
+        self._loading_stage = "Starting worker..."
         self._is_switching_policy = True
         self._is_busy = False
+        self._busy_since = 0.0
         self._last_vlm_ms = 0.0
         self._last_policy_ms = 0.0
         self._last_loops = initial_entry.default_num_loops
@@ -202,8 +207,10 @@ class AsyncPolicyWorker:
             return {
                 "ready": self._ready_event.is_set(),
                 "loading_vlm": self._is_loading_vlm,
+                "loading_stage": self._loading_stage,
                 "switching_policy": self._is_switching_policy,
                 "busy": self._is_busy,
+                "busy_s": (time.perf_counter() - self._busy_since) if self._is_busy else 0.0,
                 "policy_name": self._active_entry.name,
                 "model_type": self._active_entry.model_type,
                 "params_m": self._active_entry.params_m,
@@ -229,6 +236,7 @@ class AsyncPolicyWorker:
             ):
                 return False
             self._is_busy = True
+            self._busy_since = time.perf_counter()
         self._cmd_q.put(("infer", req))
         return True
 
@@ -271,13 +279,21 @@ class AsyncPolicyWorker:
             self._last_loops = entry.default_num_loops
             self._is_switching_policy = False
 
+    def _set_stage(self, msg: str) -> None:
+        with self._lock:
+            self._loading_stage = msg
+        print(f"[AsyncPolicy] {msg}", flush=True)
+
     def _run_loop(self) -> None:
         try:
+            self._set_stage(f"Loading policy {self._active_entry.name}...")
             self._load_entry_on_worker(self._active_entry)
             if self._preload_vlm and self._backend is not None:
-                self._backend.load()
+                self._backend.load(on_stage=self._set_stage)
             with self._lock:
                 self._is_loading_vlm = False
+                self._loading_stage = "Ready"
+            print("[AsyncPolicy] READY! Press I in the 3D window to start inference.", flush=True)
             self._ready_event.set()
         except Exception as exc:
             with self._lock:

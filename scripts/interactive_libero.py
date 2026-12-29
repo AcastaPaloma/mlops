@@ -234,7 +234,7 @@ def _build_hud_texts(
     bot_left = mujoco.mjtGridPos.mjGRID_BOTTOMLEFT
 
     if worker_status["loading_vlm"]:
-        run_badge = "LOADING Molmo3-4B... (fly freely!)"
+        run_badge = f"{worker_status['loading_stage']} (fly freely!)"
     elif worker_status["switching_policy"]:
         run_badge = "SWITCHING POLICY..."
     elif worker_status["last_error"]:
@@ -242,9 +242,12 @@ def _build_hud_texts(
     elif success:
         run_badge = "SUCCESS! (Press R to restart / N next task)"
     elif state.inference_enabled or state.step_once_requested:
-        run_badge = "RUNNING (VLM thinking...)" if worker_status["busy"] else "RUNNING"
+        if worker_status["busy"]:
+            run_badge = f"RUNNING (VLM thinking {worker_status['busy_s']:.1f}s...)"
+        else:
+            run_badge = "RUNNING"
     else:
-        run_badge = "PAUSED / FLY MODE (Press I to start inference)"
+        run_badge = "READY — PAUSED / FLY MODE (Press I to start inference)"
 
     active_entry = entries[state.policy_idx]
     if active_entry.model_type == "looped":
@@ -352,7 +355,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--task-id", type=int, default=0, help="Initial task ID in suite.")
     p.add_argument("--episode-idx", type=int, default=0, help="Initial episode init state (0..49).")
     p.add_argument("--num-loops", type=int, default=None, help="Initial loop count K for Looped.")
-    p.add_argument("--replan-steps", type=int, default=8, help="Actions executed per VLM query.")
+    p.add_argument("--replan-steps", type=int, default=12, help="Actions executed per VLM query.")
     p.add_argument("--early-exit-threshold", type=float, default=None)
     p.add_argument(
         "--autostart",
