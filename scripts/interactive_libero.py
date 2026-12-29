@@ -187,22 +187,21 @@ def _prompt_policy_choice(policies: list[dict[str, Any]], default_idx: int = 0) 
 
 def _print_controls() -> None:
     print(
-        "\n--- Interactive 3D LIBERO Controls ---\n"
-        "  Mouse:   Left-drag = Orbit 3D | Right-drag = Fly/Pan | Scroll = Zoom\n"
-        "           Double-click object + Ctrl + Right-drag = Grab & move object live\n"
-        "           [ / ] = Cycle MuJoCo cameras (free / agentview / wrist)\n"
-        "  Keys:    I = Toggle Inference ON / OFF (fly freely anytime!)\n"
-        "           O = Run ONE action chunk while paused\n"
-        "           R = Restart current episode  |  E = Next init state (instant)\n"
-        "           M / B = Next / Previous policy (~30ms hot-swap, zero VLM reload)\n"
-        "           A = Toggle Auto-Depth (model picks its own K via halting_gate!)\n"
-        "           K / J = Increase / Decrease max loop depth K (1..12)\n"
-        "           , / . = Decrease / Increase Auto-Depth halt threshold (-/+0.05)\n"
-        "           N / P = Next / Previous task (clean ~1.5s switch, warm server)\n"
-        "           S = Switch LIBERO suite (spatial / libero_10 / goal / object)\n"
-        "           V = Reset 3D free camera to tabletop view\n"
-        "           H = Print policy table & controls in terminal\n"
-        "--------------------------------------\n",
+        "\n--- Interactive 3D LIBERO Controls (Zero-Collision Keys) ---\n"
+        "  Mouse:        Left-drag = Orbit 3D | Right-drag = Fly/Pan | Scroll = Zoom\n"
+        "                Double-click object + Ctrl + Right-drag = Grab & move object live\n"
+        "                [ / ] = Cycle MuJoCo cameras (free / agentview / wrist)\n"
+        "  Inference:    SPACE       = Start / Pause real-time inference\n"
+        "                ENTER       = Step ONE action chunk while paused\n"
+        "                BACKSPACE   = Restart episode  |  =  Next init state (instant)\n"
+        "  Models/Depth: LEFT/RIGHT  = Previous / Next policy (~180ms hot-swap, all 11 models)\n"
+        "                UP / DOWN   = Increase / Decrease max loop depth K (1..12)\n"
+        "                /           = Toggle Auto-Depth (model picks its own K!)\n"
+        "                , / .       = Auto-Depth halt threshold (-/+0.05)\n"
+        "  Scenes:       ; / '       = Previous / Next task in suite\n"
+        "                \\           = Switch suite (spatial / libero_10 / goal / object)\n"
+        "                ` (backtick)= Reset 3D free camera\n"
+        "------------------------------------------------------------\n",
         flush=True,
     )
 
@@ -500,14 +499,14 @@ def _build_hud_texts(
     elif status["last_error"]:
         run_badge = f"ERROR: {status['last_error'][:52]}"
     elif success:
-        run_badge = "SUCCESS! (Press R to restart / N next task)"
+        run_badge = "SUCCESS! (BACKSPACE restart | ' next task)"
     elif state.inference_enabled or state.step_once_requested:
         if status["busy"]:
             run_badge = f"RUNNING (VLM {status['busy_s']:.1f}s...)"
         else:
             run_badge = "RUNNING (REAL-TIME)"
     else:
-        run_badge = "READY — PAUSED / FLY MODE (Press I to start)"
+        run_badge = "READY — PAUSED / FLY MODE (Press SPACE to start)"
 
     active = status["active_policy"]
     n_policies = len(status["policies"])
@@ -520,7 +519,7 @@ def _build_hud_texts(
         else:
             loop_str = (
                 f"FIXED K={state.num_loops} (last={status['last_loops']}, "
-                f"halt={status['last_halt']:.2f}) [A=Auto]"
+                f"halt={status['last_halt']:.2f}) [/=Auto]"
             )
     else:
         loop_str = "STATIC (K=1)"
@@ -540,16 +539,16 @@ def _build_hud_texts(
 
     help_left = "\n".join(
         [
-            "[I] Inference ON/OFF",
-            "[R] Restart  [E] Next Init",
-            "[M/B] Switch Policy (~30ms)",
-            "[A] Auto-Depth  [K/J] K +/-  [,/.] Thr",
+            "[SPACE] Start/Pause  [ENTER] 1 Chunk",
+            "[BACKSPACE] Restart  [=] Next Init",
+            "[LEFT/RIGHT] Switch Policy (11 models)",
+            "[/] Auto-Depth  [UP/DOWN] K  [,/.] Thr",
         ]
     )
     help_right = "\n".join(
         [
-            "[O] Step 1 Chunk  [V] Reset Cam",
-            "[N/P] Next/Prev Task  [S] Suite",
+            "[; / '] Prev/Next Task  [\\] Switch Suite",
+            "[`] Reset 3D Cam  [ / ] Scene Cameras",
             "L-drag Orbit | R-drag Fly | Scroll Zoom",
             "Double-click + Ctrl+R-drag = Grab Object",
         ]
@@ -689,24 +688,33 @@ def main() -> None:
     )
     state_lock = threading.Lock()
 
+    # GLFW key constants (avoiding MuJoCo's built-in letter shortcuts like I=inertia red boxes!)
+    key_space = 32
+    key_enter = 257
+    key_backspace = 259
+    key_right = 262
+    key_left = 263
+    key_down = 264
+    key_up = 265
+
     def on_key(keycode: int) -> None:
-        ch = chr(keycode).upper() if 32 <= keycode < 127 else ""
+        ch = chr(keycode) if 32 <= keycode < 127 else ""
         with state_lock:
-            if ch == "I":
+            if keycode == key_space:
                 state.inference_enabled = not state.inference_enabled
                 state.step_once_requested = False
                 print(
                     f"[Interactive] Inference {'ON' if state.inference_enabled else 'PAUSED'}",
                     flush=True,
                 )
-            elif ch == "O":
+            elif keycode == key_enter:
                 state.step_once_requested = True
                 print("[Interactive] Requested single chunk step", flush=True)
-            elif ch == "R":
+            elif keycode == key_backspace:
                 state.restart_requested = True
                 state.generation_id += 1
                 print("[Interactive] Restarting episode...", flush=True)
-            elif ch == "E":
+            elif ch == "=":
                 state.episode_idx = (state.episode_idx + 1) % len(init_states)
                 state.restart_requested = True
                 state.generation_id += 1
@@ -714,7 +722,7 @@ def main() -> None:
                     f"[Interactive] Switching to episode init {state.episode_idx} (in-place)...",
                     flush=True,
                 )
-            elif ch == "A":
+            elif ch == "/":
                 if state.early_exit_threshold is None:
                     state.early_exit_threshold = state.auto_depth_thresh
                     if state.num_loops < 8:
@@ -743,25 +751,25 @@ def main() -> None:
                     f"[Interactive] Auto-Depth threshold -> {state.auto_depth_thresh:.2f}",
                     flush=True,
                 )
-            elif ch == "N":
+            elif ch == "'":
                 state.task_id = (state.task_id + 1) % n_tasks
                 state.reexec_scene_requested = True
                 state.generation_id += 1
                 print(f"[Interactive] Next task -> task {state.task_id}", flush=True)
-            elif ch == "P":
+            elif ch == ";":
                 state.task_id = (state.task_id - 1) % n_tasks
                 state.reexec_scene_requested = True
                 state.generation_id += 1
                 print(f"[Interactive] Previous task -> task {state.task_id}", flush=True)
-            elif ch == "S":
+            elif ch == "\\":
                 state.suite_idx = (state.suite_idx + 1) % len(SUITES)
                 state.task_id = 0
                 state.episode_idx = 0
                 state.reexec_scene_requested = True
                 state.generation_id += 1
                 print(f"[Interactive] Switching suite -> {SUITES[state.suite_idx]}", flush=True)
-            elif ch in {"M", "B"}:
-                delta = 1 if ch == "M" else -1
+            elif keycode in {key_right, key_left}:
+                delta = 1 if keycode == key_right else -1
                 state.policy_idx = (state.policy_idx + delta) % len(policies)
                 next_pol = policies[state.policy_idx]
                 if next_pol["model_type"] == "looped" and state.early_exit_threshold is None:
@@ -772,17 +780,14 @@ def main() -> None:
                     f"[Interactive] Hot-swapping policy -> {next_pol['short_label']}",
                     flush=True,
                 )
-            elif ch == "K":
+            elif keycode == key_up:
                 state.num_loops = min(12, state.num_loops + 1)
                 print(f"[Interactive] Loop depth K -> {state.num_loops}", flush=True)
-            elif ch == "J":
+            elif keycode == key_down:
                 state.num_loops = max(1, state.num_loops - 1)
                 print(f"[Interactive] Loop depth K -> {state.num_loops}", flush=True)
-            elif ch == "V":
+            elif ch == "`":
                 state.reset_cam_requested = True
-            elif ch == "H":
-                _print_policy_table(policies, state.policy_idx)
-                _print_controls()
 
     print(
         f"[Interactive] Scene ready: {suite_name} task {task_id} "
@@ -798,10 +803,13 @@ def main() -> None:
     seen_gen = state.generation_id
     reexec_args: tuple[str, int, int, str, int, float | None, bool] | None = None
 
-    viewer = mujoco.viewer.launch_passive(model, data, key_callback=on_key)
+    viewer = mujoco.viewer.launch_passive(
+        model, data, key_callback=on_key, show_left_ui=False, show_right_ui=False
+    )
     try:
         with viewer.lock():
             viewer.opt.geomgroup[:] = [0, 1, 1, 0, 0, 0]
+            default_vis_flags = viewer.opt.flags.copy()
             _set_default_free_camera(viewer.cam)
         viewer.sync()
 
@@ -920,6 +928,8 @@ def main() -> None:
                     status=worker.status_snapshot(),
                 )
                 with viewer.lock():
+                    # Keep MuJoCo debug overlays (like red mjVIS_INERTIA boxes) disabled
+                    viewer.opt.flags[:] = default_vis_flags
                     viewer.set_texts(hud)
                 last_hud_t = now
 
