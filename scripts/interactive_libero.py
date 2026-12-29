@@ -109,12 +109,13 @@ def _print_controls() -> None:
         "           [ / ] = Cycle MuJoCo cameras (free / agentview / wrist)\n"
         "  Keys:    I = Toggle Inference ON / OFF (fly freely anytime!)\n"
         "           O = Run ONE action chunk while paused\n"
-        "           R = Restart current episode\n"
+        "           R = Restart current episode  |  E = Next init state (instant, no reload)\n"
         "           M / B = Next / Previous policy checkpoint (hot-swap, no VLM reload)\n"
+        "           A = Toggle Auto-Depth (model picks its own K via halting_gate!)\n"
+        "           K / J = Increase / Decrease max loop depth K (1..12)\n"
+        "           , / . = Decrease / Increase Auto-Depth halt threshold (-/+0.05)\n"
         "           N / P = Next / Previous task in suite\n"
-        "           E = Next episode initial state (0..49)\n"
         "           S = Switch LIBERO suite (spatial / libero_10 / goal / object)\n"
-        "           K / J = Increase / Decrease loop depth K (1..12) on Looped policies\n"
         "           V = Reset 3D free camera to tabletop view\n"
         "           H = Print policy table & controls in terminal\n"
         "--------------------------------------\n"
@@ -155,7 +156,7 @@ def _create_libero_env(
     task_id: int,
     episode_idx: int,
 ) -> tuple[ControlEnv, str, np.ndarray, int]:
-    """Instantiate a ControlEnv (no hidden GLFW window) and reset to the chosen init state."""
+    """Instantiate a ControlEnv (no hidden GLFW window) and return all task init states."""
     suite_cls = benchmark.get_benchmark_dict()[suite_name]
     suite = suite_cls()
     n_tasks = suite.get_num_tasks()
@@ -171,8 +172,22 @@ def _create_libero_env(
         use_camera_obs=False,
     )
     env.seed(episode_idx)
-    init_state = init_states[episode_idx % len(init_states)]
-    return env, task.language, init_state, n_tasks
+    return env, task.language, init_states, n_tasks
+
+
+def _close_viewer_safely(viewer: mujoco.viewer.Handle, timeout_s: float = 3.0) -> None:
+    """Close passive viewer and wait for macOS UI thread teardown before freeing MjModel."""
+    try:
+        with viewer.lock():
+            viewer.clear_texts()
+    except Exception:
+        pass
+    viewer.close()
+    deadline = time.perf_counter() + timeout_s
+    while viewer.is_running() and time.perf_counter() < deadline:
+        time.sleep(0.02)
+    # Give Cocoa/GLFW a brief settle tick before releasing model/data or opening a new window.
+    time.sleep(0.06)
 
 
 def _reset_and_settle(env: ControlEnv, init_state: np.ndarray) -> dict[str, np.ndarray]:
@@ -193,6 +208,7 @@ class InteractiveState:
     num_loops: int
     replan_steps: int
     early_exit_threshold: float | None
+    auto_depth_thresh: float = 0.55
     inference_enabled: bool = False
     step_once_requested: bool = False
     restart_requested: bool = False
@@ -231,12 +247,19 @@ def _build_hud_texts(
         run_badge = "PAUSED / FLY MODE (Press I to start inference)"
 
     active_entry = entries[state.policy_idx]
-    loop_str = (
-        f"K={state.num_loops} (last={worker_status['last_loops']}, "
-        f"halt={worker_status['last_halt']:.2f})"
-        if active_entry.model_type == "looped"
-        else "STATIC (K=1)"
-    )
+    if active_entry.model_type == "looped":
+        if state.early_exit_threshold is not None:
+            loop_str = (
+                f"AUTO-DEPTH (max={state.num_loops}, thr={state.early_exit_threshold:.2f}) -> "
+                f"picked K={worker_status['last_loops']} (halt={worker_status['last_halt']:.2f})"
+            )
+        else:
+            loop_str = (
+                f"FIXED K={state.num_loops} (last={worker_status['last_loops']}, "
+                f"halt={worker_status['last_halt']:.2f}) [A=Auto]"
+            )
+    else:
+        loop_str = "STATIC (K=1)"
 
     left_col = "\n".join(
         [
@@ -269,7 +292,7 @@ def _build_hud_texts(
             "[I] Inference ON/OFF",
             "[R] Restart  [E] Next Init",
             "[M/B] Switch Policy",
-            "[K/J] Loops +/-",
+            "[A] Auto-Depth  [K/J] K +/-  [,/.] Thr",
         ]
     )
     help_right = "\n".join(
@@ -399,6 +422,9 @@ def main() -> None:
         num_loops=num_loops,
         replan_steps=args.replan_steps,
         early_exit_threshold=args.early_exit_threshold,
+        auto_depth_thresh=(
+            args.early_exit_threshold if args.early_exit_threshold is not None else 0.55
+        ),
         inference_enabled=args.autostart,
     )
     state_lock = threading.Lock()
@@ -423,9 +449,30 @@ def main() -> None:
             elif ch == "E":
                 state.episode_idx = (state.episode_idx + 1) % 50
                 state.restart_requested = True
-                state.rebuild_scene_requested = True
                 state.generation_id += 1
-                print(f"[Interactive] Switching to episode init {state.episode_idx}...")
+                print(f"[Interactive] Switching to episode init {state.episode_idx} (in-place)...")
+            elif ch == "A":
+                if state.early_exit_threshold is None:
+                    state.early_exit_threshold = state.auto_depth_thresh
+                    if state.num_loops < 8:
+                        state.num_loops = 12
+                    print(
+                        f"[Interactive] Auto-Depth ON "
+                        f"(max_K={state.num_loops}, threshold={state.early_exit_threshold:.2f})"
+                    )
+                else:
+                    state.early_exit_threshold = None
+                    print(f"[Interactive] Auto-Depth OFF (fixed K={state.num_loops})")
+            elif ch == ",":
+                state.auto_depth_thresh = max(0.20, round(state.auto_depth_thresh - 0.05, 2))
+                if state.early_exit_threshold is not None:
+                    state.early_exit_threshold = state.auto_depth_thresh
+                print(f"[Interactive] Auto-Depth threshold -> {state.auto_depth_thresh:.2f}")
+            elif ch == ".":
+                state.auto_depth_thresh = min(0.95, round(state.auto_depth_thresh + 0.05, 2))
+                if state.early_exit_threshold is not None:
+                    state.early_exit_threshold = state.auto_depth_thresh
+                print(f"[Interactive] Auto-Depth threshold -> {state.auto_depth_thresh:.2f}")
             elif ch == "N":
                 state.task_id += 1
                 state.rebuild_scene_requested = True
@@ -473,12 +520,13 @@ def main() -> None:
                 state.rebuild_scene_requested = False
                 state.restart_requested = False
 
-            env, task_language, init_state, n_tasks = _create_libero_env(
+            env, task_language, init_states, n_tasks = _create_libero_env(
                 cur_suite, cur_task_id, cur_ep
             )
             with state_lock:
                 state.task_id = cur_task_id % n_tasks
 
+            init_state = init_states[cur_ep % len(init_states)]
             obs = _reset_and_settle(env, init_state)
             model = env.sim.model._model
             data = env.sim.data._data
@@ -497,137 +545,140 @@ def main() -> None:
                 f"(ep {cur_ep}) — \"{task_language}\""
             )
 
+            viewer = mujoco.viewer.launch_passive(model, data, key_callback=on_key)
             try:
-                with mujoco.viewer.launch_passive(
-                    model, data, key_callback=on_key
-                ) as viewer:
+                with viewer.lock():
                     viewer.opt.geomgroup[:] = [0, 1, 1, 0, 0, 0]
                     _set_default_free_camera(viewer.cam)
-                    viewer.sync()
+                viewer.sync()
 
-                    while viewer.is_running():
-                        loop_t0 = time.perf_counter()
+                while viewer.is_running():
+                    loop_t0 = time.perf_counter()
 
-                        with state_lock:
-                            rebuild = state.rebuild_scene_requested
-                            restart = state.restart_requested
-                            reset_cam = state.reset_cam_requested
-                            inf_on = state.inference_enabled
-                            step_once = state.step_once_requested
-                            cur_gen = state.generation_id
-                            cur_loops = state.num_loops
-                            cur_replan = state.replan_steps
-                            cur_thresh = state.early_exit_threshold
-                            if restart:
-                                state.restart_requested = False
-                            if reset_cam:
-                                state.reset_cam_requested = False
-
-                        if cur_gen != seen_gen:
-                            action_queue.clear()
-                            seen_gen = cur_gen
-
-                        if rebuild:
-                            break
-
-                        if reset_cam:
-                            with viewer.lock():
-                                _set_default_free_camera(viewer.cam)
-
+                    with state_lock:
+                        rebuild = state.rebuild_scene_requested
+                        restart = state.restart_requested
+                        reset_cam = state.reset_cam_requested
+                        inf_on = state.inference_enabled
+                        step_once = state.step_once_requested
+                        cur_gen = state.generation_id
+                        cur_loops = state.num_loops
+                        cur_replan = state.replan_steps
+                        cur_thresh = state.early_exit_threshold
+                        cur_ep_now = state.episode_idx
                         if restart:
-                            action_queue.clear()
-                            step_count = 0
-                            success = False
-                            with viewer.lock():
-                                obs = _reset_and_settle(env, init_state)
-                            viewer.sync()
+                            state.restart_requested = False
+                        if reset_cam:
+                            state.reset_cam_requested = False
 
-                        # Poll any completed inference chunk from background thread
-                        res = worker.poll_result(expected_generation_id=cur_gen)
-                        if res is not None and res.error is None and res.actions:
-                            action_queue.extend(res.actions)
-                            if step_once:
-                                with state_lock:
-                                    state.step_once_requested = False
+                    if cur_gen != seen_gen:
+                        action_queue.clear()
+                        seen_gen = cur_gen
 
-                        # Request a new VLM + policy chunk when queue runs dry
-                        should_query = (inf_on or step_once) and not success
-                        if should_query and len(action_queue) == 0:
-                            status = worker.status_snapshot()
-                            if (
-                                status["ready"]
-                                and not status["busy"]
-                                and not status["switching_policy"]
-                            ):
-                                with viewer.lock():
-                                    main_rgb, wrist_rgb = _render_policy_cameras(
-                                        renderer, data, vopt
-                                    )
-                                    state_8d = extract_state_8d(obs)
-                                worker.submit(
-                                    InferenceRequest(
-                                        generation_id=cur_gen,
-                                        main_rgb=main_rgb,
-                                        wrist_rgb=wrist_rgb,
-                                        state_8d=state_8d,
-                                        task_language=task_language,
-                                        num_loops=cur_loops,
-                                        replan_steps=cur_replan,
-                                        early_exit_threshold=cur_thresh,
-                                    )
-                                )
+                    if rebuild:
+                        break
 
-                        # Step physics at LIBERO's 20 Hz control rate when actions are queued
-                        now = time.perf_counter()
-                        can_step = (
-                            bool(action_queue)
-                            and not success
-                            and (now - last_step_t) >= LIBERO_CONTROL_DT
-                        )
-                        if can_step:
-                            act = action_queue.popleft()
-                            with viewer.lock():
-                                obs, _, _, _ = env.step(act)
-                            step_count += 1
-                            last_step_t = now
-                            if env.check_success():
-                                success = True
-                                action_queue.clear()
-                                with state_lock:
-                                    state.inference_enabled = False
-                                    state.step_once_requested = False
-                                print(
-                                    f"[Interactive] SUCCESS in {step_count} steps! "
-                                    "(Press R to restart or N for next task)"
-                                )
+                    if reset_cam:
+                        with viewer.lock():
+                            _set_default_free_camera(viewer.cam)
 
-                        # Refresh HUD overlay at ~10 Hz and sync 3D viewer at ~60 Hz
-                        if (now - last_hud_t) >= 0.1:
-                            hud = _build_hud_texts(
-                                state=state,
-                                suite_name=cur_suite,
-                                n_tasks=n_tasks,
-                                task_language=task_language,
-                                step_count=step_count,
-                                queue_len=len(action_queue),
-                                success=success,
-                                worker_status=worker.status_snapshot(),
-                                entries=entries,
-                            )
-                            viewer.set_texts(hud)
-                            last_hud_t = now
-
+                    if restart:
+                        action_queue.clear()
+                        step_count = 0
+                        success = False
+                        init_state = init_states[cur_ep_now % len(init_states)]
+                        with viewer.lock():
+                            obs = _reset_and_settle(env, init_state)
                         viewer.sync()
 
-                        elapsed = time.perf_counter() - loop_t0
-                        sleep_dt = VIEWER_DT - elapsed
-                        if sleep_dt > 0:
-                            time.sleep(sleep_dt)
+                    # Poll any completed inference chunk from background thread
+                    res = worker.poll_result(expected_generation_id=cur_gen)
+                    if res is not None and res.error is None and res.actions:
+                        action_queue.extend(res.actions)
+                        if step_once:
+                            with state_lock:
+                                state.step_once_requested = False
 
-                    # If the user closed the window (rather than triggering a scene rebuild), exit.
-                    if not state.rebuild_scene_requested:
-                        state.quit_requested = True
+                    # Request a new VLM + policy chunk when queue runs dry
+                    should_query = (inf_on or step_once) and not success
+                    if should_query and len(action_queue) == 0:
+                        status = worker.status_snapshot()
+                        if (
+                            status["ready"]
+                            and not status["busy"]
+                            and not status["switching_policy"]
+                        ):
+                            with viewer.lock():
+                                main_rgb, wrist_rgb = _render_policy_cameras(
+                                    renderer, data, vopt
+                                )
+                                state_8d = extract_state_8d(obs)
+                            worker.submit(
+                                InferenceRequest(
+                                    generation_id=cur_gen,
+                                    main_rgb=main_rgb,
+                                    wrist_rgb=wrist_rgb,
+                                    state_8d=state_8d,
+                                    task_language=task_language,
+                                    num_loops=cur_loops,
+                                    replan_steps=cur_replan,
+                                    early_exit_threshold=cur_thresh,
+                                )
+                            )
+
+                    # Step physics at LIBERO's 20 Hz control rate when actions are queued
+                    now = time.perf_counter()
+                    can_step = (
+                        bool(action_queue)
+                        and not success
+                        and (now - last_step_t) >= LIBERO_CONTROL_DT
+                    )
+                    if can_step:
+                        act = action_queue.popleft()
+                        with viewer.lock():
+                            obs, _, _, _ = env.step(act)
+                        step_count += 1
+                        last_step_t = now
+                        if env.check_success():
+                            success = True
+                            action_queue.clear()
+                            with state_lock:
+                                state.inference_enabled = False
+                                state.step_once_requested = False
+                            print(
+                                f"[Interactive] SUCCESS in {step_count} steps! "
+                                "(Press R to restart or N for next task)"
+                            )
+
+                    # Refresh HUD overlay at ~10 Hz and sync 3D viewer at ~60 Hz
+                    if (now - last_hud_t) >= 0.1:
+                        hud = _build_hud_texts(
+                            state=state,
+                            suite_name=cur_suite,
+                            n_tasks=n_tasks,
+                            task_language=task_language,
+                            step_count=step_count,
+                            queue_len=len(action_queue),
+                            success=success,
+                            worker_status=worker.status_snapshot(),
+                            entries=entries,
+                        )
+                        with viewer.lock():
+                            viewer.set_texts(hud)
+                        last_hud_t = now
+
+                    viewer.sync()
+
+                    elapsed = time.perf_counter() - loop_t0
+                    sleep_dt = VIEWER_DT - elapsed
+                    if sleep_dt > 0:
+                        time.sleep(sleep_dt)
+
+                # If the user closed the window (rather than triggering a scene rebuild), exit.
+                if not state.rebuild_scene_requested:
+                    state.quit_requested = True
             finally:
+                _close_viewer_safely(viewer)
                 renderer.close()
                 env.close()
     finally:
